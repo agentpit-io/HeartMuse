@@ -108,7 +108,8 @@ python -m heartmuse.bridge_server --host 127.0.0.1 --port 8765
 > {"cmd":"ping"}
 ```
 
-- 动作白名单：`greet / wave / open_palm / rest`
+- 动作白名单：`greet / wave / open_palm / rest / high_five / ok_sign / fist_bump`
+- `ok_sign` 为固定 OK 手势（非接触）；`fist_bump` 会先缓慢握成软拳再等待孩子轻碰拳背，等待期间不再动手指
 - 动作在桥接端限速/限力矩，不可传入任意关节
 - `stop` 可打断正在执行的动作
 - 触觉数据不健康时拒绝动作并返回错误

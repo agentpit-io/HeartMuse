@@ -39,9 +39,15 @@ WAVE_A = [255, 179, 150, 150, 255, 255]
 WAVE_B = OPEN
 # 击掌邀请：食指/中指/无名指/小指一起缓慢伸收一点（拇指不动）；不合拢、不抓握。
 BECKON = [255, 179, 205, 215, 225, 235]
+# OK 手势：拇指/食指靠近，其余三指张开。非接触动作，真机前需在软垫上标定。
+OK_SIGN = [165, 120, 175, 255, 255, 255]
+# 软拳：五指缓慢收拢后停住。等待孩子碰拳期间保持不动，避免夹手。
+FIST = [140, 120, 90, 90, 90, 90]
 
-ALLOWED = {"greet", "wave", "open_palm", "rest", "high_five"}
+ALLOWED = {"greet", "wave", "open_palm", "rest", "high_five",
+           "ok_sign", "fist_bump"}
 HIGH_FIVE_WAIT_S = 10.0
+FIST_BUMP_WAIT_S = 10.0
 
 
 class Cancelled(RuntimeError):
@@ -103,6 +109,9 @@ class HandBridge:
                 if name == "open_palm":
                     self._move(OPEN)
                     self._sleep(600)
+                elif name == "ok_sign":
+                    self._move(OK_SIGN)
+                    self._sleep(900)
                 elif name == "greet":
                     self._move(PRE)
                     self._sleep(400)
@@ -223,6 +232,98 @@ class HandBridge:
             finally:
                 self.busy = False
 
+    def play_fist_bump(self, send) -> dict:
+        """软拳等待碰拳：先缓慢握成软拳并停稳，再等待孩子轻碰拳背。
+
+        安全前提：固定底座、软包覆拳面、限力矩、成人陪同。
+        握拳在邀请前完成；等待期间手指不再运动，不抓握、不合拢。
+        """
+        started = time.monotonic()
+        with self.lock:
+            self.busy = True
+            self.cancel.clear()
+            try:
+                if not self._wait_healthy(3.5):
+                    detail = self.hand.health_detail()
+                    self.logger.log("bridge_unhealthy", action="fist_bump", **detail)
+                    raise RuntimeError(f"hand_data_unhealthy({detail})")
+
+                # 1) 先缓慢握成软拳，停稳后再邀请孩子碰拳。
+                self._move(FIST)
+                self._sleep(800)
+
+                # 2) 触觉基线与击掌一致：优先用标定文件，否则现场采空载。
+                tactile = TactileProcessor(self.config)
+                baseline_path = self.config.base_dir / "baseline.json"
+                if not tactile.load_baseline(baseline_path):
+                    frames = []
+                    for _ in range(6):
+                        try:
+                            frames.append(self.hand.read_tactile_frame(timeout_ms=200))
+                        except Exception:
+                            break
+                    if len(frames) >= 2:
+                        tactile.capture_baseline(frames)
+
+                for finger_name in ("thumb", "index", "middle", "ring", "little"):
+                    finger_cfg = tactile.per_finger.setdefault(finger_name, {})
+                    finger_cfg["contact_threshold"] = min(
+                        int(finger_cfg.get("contact_threshold", 40)), 30)
+                    finger_cfg["min_cells"] = min(
+                        int(finger_cfg.get("min_cells", 3)), 2)
+
+                send({"type": "state", "phase": "waiting_touch",
+                      "action": "fist_bump"})
+                self.logger.log("bridge_fist_bump_wait", timeout_s=FIST_BUMP_WAIT_S)
+
+                # 3) 等待期间只采样、不再动手指：避免握拳动作本身被误判为接触，
+                #    也避免在孩子手靠近时夹手。
+                deadline = time.monotonic() + FIST_BUMP_WAIT_S
+                touched = False
+                info = {}
+                while time.monotonic() < deadline:
+                    if self.cancel.is_set():
+                        raise Cancelled("cancelled")
+                    peaks = [0, 0, 0, 0, 0]
+                    frames = 0
+                    sample_deadline = min(deadline, time.monotonic() + 1.0)
+                    while time.monotonic() < sample_deadline:
+                        if self.cancel.is_set():
+                            raise Cancelled("cancelled")
+                        try:
+                            frame = self.hand.read_tactile_frame(timeout_ms=150)
+                        except Exception:
+                            time.sleep(0.05)
+                            continue
+                        frames += 1
+                        features = tactile.update(frame)
+                        for i, feature in enumerate(features):
+                            if i < len(peaks) and feature.peak > peaks[i]:
+                                peaks[i] = feature.peak
+                        contact = [f for f in features if f.contact]
+                        if len(contact) >= 2:
+                            touched = True
+                            info = {
+                                "fingers": len(contact),
+                                "peak": max(f.peak for f in features),
+                                "duration_ms": int((time.monotonic() - started) * 1000),
+                            }
+                            break
+                    self.logger.log("bridge_fist_bump_sample",
+                                    peaks=peaks, frames=frames)
+                    if touched:
+                        break
+                    self._sleep(100)
+
+                if touched:
+                    send({"type": "touch", "event": "fist_bump", **info})
+                    self.logger.log("bridge_fist_bump_touch", **info)
+                    self._sleep(300)
+                self._move(OPEN)
+                return {"touched": touched, **info}
+            finally:
+                self.busy = False
+
     def stop(self) -> None:
         self.cancel.set()
         try:
@@ -269,8 +370,10 @@ def make_handler(bridge: HandBridge):
                          "accepted": True, "action": name})
         send(websocket, {"type": "state", "busy": True, "action": name})
         try:
-            if name == "high_five":
-                info = bridge.play_high_five(lambda payload: send(websocket, payload))
+            if name in ("high_five", "fist_bump"):
+                player = (bridge.play_high_five if name == "high_five"
+                          else bridge.play_fist_bump)
+                info = player(lambda payload: send(websocket, payload))
                 send(websocket, {"type": "done", "request_id": request_id,
                                  "ok": True, "touched": bool(info.get("touched")),
                                  "fingers": info.get("fingers"),
