@@ -366,6 +366,27 @@ class HandIO:
     def read_joint_state(self) -> List[int]:
         return self.backend.read_joint_state()
 
+    def health_detail(self) -> dict:
+        """健康判据的分解，排障用：能看出到底是断流、卡高还是回传无效。"""
+        with self._lock:
+            last_ok = self._last_ok_ms
+            stuck = self._stuck_count
+            invalid = self._invalid_count
+            error = self._error
+        age = time.monotonic() * 1000.0 - last_ok
+        return {
+            "age_ms": int(age),
+            "timeout_ms": self.data_timeout_ms,
+            "stuck": stuck,
+            "stuck_limit": self.stuck_high_frames,
+            "invalid": invalid,
+            "invalid_limit": self._invalid_threshold,
+            "error": error,
+            "healthy": (age <= self.data_timeout_ms
+                        and stuck < self.stuck_high_frames
+                        and invalid < self._invalid_threshold),
+        }
+
     def data_healthy(self) -> bool:
         with self._lock:
             last_ok = self._last_ok_ms

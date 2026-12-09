@@ -62,6 +62,20 @@ class HandBridge:
             time.sleep(0.1)
         return False
 
+    def _wait_healthy(self, timeout_s: float) -> bool:
+        """动作前短暂等触觉恢复。
+
+        L6 的触觉采集和动作下发共用 CAN 总线，动作结束时采集会被挤掉
+        几百毫秒，data_healthy 会瞬时变 false。这不是真故障，等一下就恢复；
+        直接判失败会让 wave 这类偶发动作用不了。
+        """
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if self.hand.data_healthy():
+                return True
+            time.sleep(0.05)
+        return False
+
     # ---------- 动作 ----------
     def play(self, name: str) -> int:
         if name not in ALLOWED:
@@ -71,8 +85,10 @@ class HandBridge:
             self.busy = True
             self.cancel.clear()
             try:
-                if not self.hand.data_healthy():
-                    raise RuntimeError("hand_data_unhealthy")
+                if not self._wait_healthy(3.5):
+                    detail = self.hand.health_detail()
+                    self.logger.log("bridge_unhealthy", action=name, **detail)
+                    raise RuntimeError(f"hand_data_unhealthy({detail})")
                 if name == "open_palm":
                     self._move(OPEN)
                     self._sleep(600)
@@ -176,10 +192,12 @@ def make_handler(bridge: HandBridge):
                 bridge.stop()
                 send(websocket, {"type": "state", "busy": False, "reason": "stop"})
             elif cmd == "ping":
+                detail = bridge.hand.health_detail()
                 send(websocket, {
                     "type": "health",
-                    "data_healthy": bridge.hand.data_healthy(),
+                    "data_healthy": detail["healthy"],
                     "busy": bridge.busy,
+                    "detail": detail,
                 })
             else:
                 send(websocket, {"type": "error", "error": f"unknown_cmd:{cmd}"})
@@ -191,7 +209,9 @@ def run(host: str, port: int, config_dir: Optional[str] = None) -> None:
 
     config = load_config(config_dir)
     bridge = HandBridge(config)
-    healthy = bridge.ready(5.0)
+    # L6 触觉线程启动后需要几秒才稳定；等久一点，避免客户端首个动作因
+    # hand_data_unhealthy 直接失败。
+    healthy = bridge.ready(15.0)
     print(f"hand bridge: healthy={healthy} speed={bridge.speed} torque={bridge.torque}")
     handler = make_handler(bridge)
     with serve(handler, host, port) as server:
