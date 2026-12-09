@@ -11,7 +11,14 @@
     {"cmd":"stop"}  -> 立即停止当前动作
     {"cmd":"ping"}  -> {"type":"health","data_healthy":true,"busy":false}
 
-动作白名单：greet / wave / open_palm / rest，其他一律拒绝。
+    击掌（阶段一 H09）：
+    {"cmd":"action","name":"high_five","request_id":"r1"}
+    -> ack / state{busy:true}
+    -> state{phase:"waiting_touch"}（张掌定格，等待儿童接触）
+    -> touch{event:"high_five",fingers,peak,duration_ms}（检测到接触）
+    -> done{touched:true|false}
+
+动作白名单：greet / wave / open_palm / rest / high_five，其他一律拒绝。
 """
 from __future__ import annotations
 
@@ -24,13 +31,15 @@ from typing import Optional
 from .config import load_config
 from .core.hand_io import open_hand_io
 from .core.logger import EventLogger
+from .core.tactile import TactileProcessor
 
 OPEN = [255, 179, 255, 255, 255, 255]
 PRE = [220, 170, 220, 220, 220, 220]
 WAVE_A = [255, 179, 150, 150, 255, 255]
 WAVE_B = OPEN
 
-ALLOWED = {"greet", "wave", "open_palm", "rest"}
+ALLOWED = {"greet", "wave", "open_palm", "rest", "high_five"}
+HIGH_FIVE_WAIT_S = 10.0
 
 
 class Cancelled(RuntimeError):
@@ -112,6 +121,75 @@ class HandBridge:
                 self.busy = False
         return int((time.monotonic() - started) * 1000)
 
+    def play_high_five(self, send) -> dict:
+        """张掌定格，等待儿童接触；只张开、不合拢、不移动。
+
+        安全前提由部署方保证（软包覆掌面、限力矩、成人陪同）；
+        本方法不做任何抓握动作，等待期间只接受 stop。
+        """
+        started = time.monotonic()
+        with self.lock:
+            self.busy = True
+            self.cancel.clear()
+            try:
+                if not self._wait_healthy(3.5):
+                    detail = self.hand.health_detail()
+                    self.logger.log("bridge_unhealthy", action="high_five", **detail)
+                    raise RuntimeError(f"hand_data_unhealthy({detail})")
+
+                # 1) 到固定掌位并停稳
+                self._move(OPEN)
+                self._sleep(600)
+
+                # 2) 触觉基线：优先用标定文件，没有就现场采几帧空载
+                tactile = TactileProcessor(self.config)
+                baseline_path = self.config.base_dir / "baseline.json"
+                if not tactile.load_baseline(baseline_path):
+                    frames = []
+                    for _ in range(6):
+                        try:
+                            frames.append(self.hand.read_tactile_frame(timeout_ms=200))
+                        except Exception:
+                            break
+                    if len(frames) >= 2:
+                        tactile.capture_baseline(frames)
+
+                send({"type": "state", "phase": "waiting_touch",
+                      "action": "high_five"})
+                self.logger.log("bridge_high_five_wait", timeout_s=HIGH_FIVE_WAIT_S)
+
+                # 3) 等待接触：≥2 指同时确认（TactileProcessor 自带连续帧确认）
+                deadline = time.monotonic() + HIGH_FIVE_WAIT_S
+                touched = False
+                info = {}
+                while time.monotonic() < deadline:
+                    if self.cancel.is_set():
+                        raise Cancelled("cancelled")
+                    try:
+                        frame = self.hand.read_tactile_frame(timeout_ms=200)
+                    except Exception:
+                        time.sleep(0.1)
+                        continue
+                    features = tactile.update(frame)
+                    contact = [f for f in features if f.contact]
+                    if len(contact) >= 2:
+                        touched = True
+                        info = {
+                            "fingers": len(contact),
+                            "peak": max(f.peak for f in features),
+                            "duration_ms": int((time.monotonic() - started) * 1000),
+                        }
+                        break
+
+                if touched:
+                    send({"type": "touch", "event": "high_five", **info})
+                    self.logger.log("bridge_high_five_touch", **info)
+                    self._sleep(300)
+                self._move(OPEN)
+                return {"touched": touched, **info}
+            finally:
+                self.busy = False
+
     def stop(self) -> None:
         self.cancel.set()
         try:
@@ -158,9 +236,17 @@ def make_handler(bridge: HandBridge):
                          "accepted": True, "action": name})
         send(websocket, {"type": "state", "busy": True, "action": name})
         try:
-            duration = bridge.play(name)
-            send(websocket, {"type": "done", "request_id": request_id,
-                             "ok": True, "duration_ms": duration})
+            if name == "high_five":
+                info = bridge.play_high_five(send)
+                send(websocket, {"type": "done", "request_id": request_id,
+                                 "ok": True, "touched": bool(info.get("touched")),
+                                 "fingers": info.get("fingers"),
+                                 "peak": info.get("peak"),
+                                 "duration_ms": info.get("duration_ms")})
+            else:
+                duration = bridge.play(name)
+                send(websocket, {"type": "done", "request_id": request_id,
+                                 "ok": True, "duration_ms": duration})
         except Cancelled:
             send(websocket, {"type": "done", "request_id": request_id,
                              "ok": False, "error": "cancelled"})
