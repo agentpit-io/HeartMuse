@@ -64,6 +64,10 @@ def main() -> None:
     try:
         while time.monotonic() - started < args.seconds:
             time.sleep(1.0)
+            status = engine.status()
+            # 数据已恢复但状态仍停在 FAULT：自动解冻（只读联调场景）
+            if status["state"] == "FAULT" and status["data_healthy"]:
+                engine.dialog.recover_from_fault("data_recovered")
             # 会话若意外退出（超过内部超时等），自动重新进入
             if engine.dialog.state is not DialogState.INPUT and not engine.arbiter.estop:
                 engine.dialog.start_input()

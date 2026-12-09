@@ -86,6 +86,9 @@ class RealL6Backend:
         self.torque = int(torque)
         self.spread = bool(spread)
         self._spread_index = 0
+        self._spread_last_index: Optional[int] = None
+        self._spread_invalid = 0
+        self._spread_cache = [[[0] * 6 for _ in range(12)] for _ in range(5)]
         self._hand = LinkerHandApi(hand_type=hand_type, hand_joint=hand_joint, can=can)
         time.sleep(0.3)
         self._apply_limits()
@@ -111,11 +114,32 @@ class RealL6Backend:
     def read_joint_state(self) -> List[int]:
         return [int(v) for v in self._hand.get_state()]
 
+    def _stored_matrices(self):
+        stored = self._hand.hand
+        return [
+            stored.thumb_matrix,
+            stored.index_matrix,
+            stored.middle_matrix,
+            stored.ring_matrix,
+            stored.little_matrix,
+        ]
+
     def read_matrix(self) -> Any:
         if not self.spread:
             # 一次性连发 5 帧，返回 (5,12,6)
             return self._hand.get_matrix_touch()
-        # 分散轮询：每次只发 1 帧，5 次凑齐五指，避免连续突发把触觉板刷死
+
+        # 分散轮询：每次只发 1 帧，5 次凑齐五指，避免连续突发把触觉板刷死。
+        # 缓存初始化为 0，避免 SDK 初始化时的 -1 被误判为“手不回传”。
+        if self._spread_last_index is not None:
+            last = self._spread_last_index
+            last_matrix = self._stored_matrices()[last].tolist()
+            if all(int(v) < 0 for row in last_matrix for v in row):
+                self._spread_invalid += 1
+            else:
+                self._spread_invalid = 0
+                self._spread_cache[last] = last_matrix
+
         getters = [
             self._hand.get_thumb_matrix_touch,
             self._hand.get_index_matrix_touch,
@@ -123,16 +147,15 @@ class RealL6Backend:
             self._hand.get_ring_matrix_touch,
             self._hand.get_little_matrix_touch,
         ]
-        getters[self._spread_index % 5](sleep_time=0.005)
+        idx = self._spread_index % 5
+        getters[idx](sleep_time=0.005)
         self._spread_index += 1
-        stored = self._hand.hand
-        return [
-            stored.thumb_matrix.tolist(),
-            stored.index_matrix.tolist(),
-            stored.middle_matrix.tolist(),
-            stored.ring_matrix.tolist(),
-            stored.little_matrix.tolist(),
-        ]
+        self._spread_last_index = idx
+
+        # 连续一整轮（5 次）都没收到回复，才明确返回全 -1
+        if self._spread_invalid >= 5:
+            return [[[-1] * 6 for _ in range(12)] for _ in range(5)]
+        return self._spread_cache
 
     def execute_pose(self, pose: Sequence[int], speed: int, torque: int) -> None:
         if speed != self.speed:

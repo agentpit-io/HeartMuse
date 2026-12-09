@@ -92,7 +92,7 @@ class DialogController:
             if self.arbiter.estop:
                 return False
             if not self.hand.data_healthy():
-                self._fault("触觉数据不健康，禁止输出")
+                self.logger.log("send_rejected", reason="data_unhealthy")
                 return False
             if self.config.system.get("safety", {}).get("require_release_before_output", True):
                 if not self.tactile.all_fingers_released():
@@ -162,7 +162,9 @@ class DialogController:
             if self.arbiter.estop or self.arbiter.busy:
                 return False
             if not self.hand.data_healthy():
-                self._fault("触觉数据不健康，无法进入输入")
+                # 瞬时数据异常由 SafetySupervisor/RecoveryManager 统一处理，
+                # 这里只拒绝本次进入，避免误进 FAULT。
+                self.logger.log("input_start_rejected", reason="data_unhealthy")
                 return False
             if not self.tactile.all_fingers_released():
                 self.logger.log("input_start_rejected", reason="fingers_not_released")
