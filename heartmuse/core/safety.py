@@ -42,7 +42,7 @@ class SafetySupervisor:
         if state in (DialogState.ESTOP, DialogState.FAULT, DialogState.HELP):
             return
         if not self.hand.data_healthy():
-            self.dialog.fault("触觉数据断流或卡高")
+            self.dialog.fault("触觉数据异常（断流 / 全 -1 / 卡高），请断电重上电")
             return
         if state in (DialogState.APPROACH, DialogState.SENDING):
             if self.dialog.state_age_ms() > self.watchdog_ms:

@@ -7,7 +7,8 @@
 # 换手、换机器或重新装配后，必须重新跑 tools/calibrate.py。
 
 sampling:
-  target_hz: 15              # 完整读一次 5 指矩阵约 50-70ms，15Hz 是保守值
+  target_hz: 8               # 完整读一次 5 指矩阵约 50-70ms；实测 15Hz 长时间
+                             # 轮询会把 L6 触觉板刷成“只收不回”，8Hz 留出空闲
   data_timeout_ms: 400       # 超过这个时间没有新帧视为断流
   stuck_high_frames: 40      # 连续多少帧全部顶满，视为传感器卡高
 

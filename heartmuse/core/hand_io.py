@@ -25,6 +25,16 @@ class HandIOError(RuntimeError):
     """硬件通信或动作执行失败。"""
 
 
+def matrix_is_invalid(matrix) -> bool:
+    """全 -1 表示手没有回传数据（固件卡死），不是“没有接触”。"""
+    for finger_matrix in matrix:
+        for row in finger_matrix:
+            for value in row:
+                if int(value) >= 0:
+                    return False
+    return True
+
+
 def _resolve_sdk_path(configured: str = "") -> str:
     """按顺序找 LinkerHand SDK：配置路径 → 环境变量 → 家目录默认位置。"""
     candidates = [
@@ -200,6 +210,8 @@ class HandIO:
         self._latest: Optional[TactileFrame] = None
         self._last_ok_ms = 0.0
         self._stuck_count = 0
+        self._invalid_count = 0
+        self._invalid_threshold = 10
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._error: Optional[str] = None
@@ -232,10 +244,17 @@ class HandIO:
                 raw = self.backend.read_matrix()
                 matrix = matrix_from_backend(raw)
                 now_ms = time.monotonic() * 1000.0
+                if matrix_is_invalid(matrix):
+                    # 手没有回传（全 -1）：不更新有效帧时间戳，按断流处理
+                    with self._lock:
+                        self._invalid_count += 1
+                        self._error = "hand_not_replying(all -1)"
+                    continue
                 frame = TactileFrame(timestamp_ms=now_ms, matrix=matrix)
                 with self._lock:
                     self._latest = frame
                     self._last_ok_ms = now_ms
+                    self._invalid_count = 0
                     self._error = None
                     if self._is_stuck(matrix):
                         self._stuck_count += 1
@@ -277,8 +296,13 @@ class HandIO:
         with self._lock:
             last_ok = self._last_ok_ms
             stuck = self._stuck_count
+            invalid = self._invalid_count
         age = time.monotonic() * 1000.0 - last_ok
-        return age <= self.data_timeout_ms and stuck < self.stuck_high_frames
+        return (
+            age <= self.data_timeout_ms
+            and stuck < self.stuck_high_frames
+            and invalid < self._invalid_threshold
+        )
 
     def last_error(self) -> Optional[str]:
         with self._lock:
