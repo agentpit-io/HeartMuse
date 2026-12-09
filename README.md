@@ -88,6 +88,31 @@ python -m heartmuse.ui.server
 
 ---
 
+### 3.4 手部桥接服务（给桌面应用）
+
+把白名单动作通过 WebSocket 暴露给其它应用（如孤独症儿童互动原型）：
+
+```bash
+python -m heartmuse.bridge_server --host 127.0.0.1 --port 8765
+```
+
+协议（JSON）：
+
+```json
+> {"cmd":"action","name":"greet","request_id":"r1"}
+< {"type":"ack","request_id":"r1","accepted":true}
+< {"type":"state","busy":true,"action":"greet"}
+< {"type":"done","request_id":"r1","ok":true,"duration_ms":1600}
+
+> {"cmd":"stop"}
+> {"cmd":"ping"}
+```
+
+- 动作白名单：`greet / wave / open_palm / rest`
+- 动作在桥接端限速/限力矩，不可传入任意关节
+- `stop` 可打断正在执行的动作
+- 触觉数据不健康时拒绝动作并返回错误
+
 ## 4. 输入映射（P0-B）
 
 | 用户动作 | 事件 | 系统行为 |
