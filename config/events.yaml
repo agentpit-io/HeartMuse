@@ -1,0 +1,43 @@
+# 统一事件字典 + 启用白名单
+#
+# 设计原则（见开发执行文档 4.7 / 5.5）：
+#   - 事件名只有这一份，任何模块不得自定义。
+#   - 只有 enabled 里的事件会产生业务动作；其余即使被识别到也只记日志。
+
+enabled:
+  - ACK_YES
+  - REPEAT
+  - NEED_WATER
+  - HELP
+
+dictionary:
+  ACK_YES: 确认收到
+  ACK_NO: 不是
+  REPEAT: 没懂，请重复
+  END: 结束
+  NEED_WATER: 想喝水
+  NEED_EAT: 想吃饭
+  TOILET: 想上厕所
+  UNCOMFORTABLE: 不舒服
+  FAMILY: 找家人
+  STAFF: 找工作人员
+  HELP: 需要帮助
+  ESTOP: 急停
+  FAULT: 故障
+
+# 短按（单击）映射：finger -> event
+input_map:
+  thumb:
+    single: ACK_YES
+  index:
+    single: REPEAT
+  middle:
+    single: NEED_WATER
+  ring: {}
+  little: {}
+
+# 任意手指长按
+long_press: HELP
+
+# P1 才启用双击；P0 固定 false
+double_tap_enabled: false

@@ -1,0 +1,24 @@
+# 动作姿态与节奏
+#
+# 姿态是 6 个关节的目标值（0-255），顺序与 L6 finger_move 一致：
+# thumb_cmc_pitch, thumb_cmc_yaw, index_mcp_pitch, middle_mcp_pitch,
+# ring_mcp_pitch, pinky_mcp_pitch
+#
+# 上真机前必须先在非人体软垫上标定；不要在有人手的位置首次运行。
+
+speed: 35          # 关节速度上限（越小越慢）
+torque: 50         # 力矩上限（建议先用低力矩）
+
+poses:
+  open:     [255, 179, 255, 255, 255, 255]
+  approach: [200, 160, 210, 225, 240, 250]
+  contact:  [150, 130, 170, 205, 230, 248]
+  release:  [255, 179, 255, 255, 255, 255]
+
+timing_ms:
+  approach_max: 1800       # 接近阶段最长等待
+  contact_stop_hold: 300   # 首次接触后停留
+  release_hold: 300        # 释放后停留
+  between_contacts: 700    # TT 两次之间的清晰停顿
+  long_hold: 2500          # H 的保持时间
+  settle: 200              # 姿态切换后的稳定时间

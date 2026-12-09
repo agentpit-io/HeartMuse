@@ -1,0 +1,42 @@
+# 触觉阈值与时间窗
+#
+# 本文件数值来自 2026-12-09 左手 L6S（序列号 LHL6S-04-298-L-F-1-D）实测：
+#   - 静止基线：五指 12×6 全为 0
+#   - 按压峰值：248-255（轻按即饱和）
+#   - 手指间串扰：0
+# 换手、换机器或重新装配后，必须重新跑 tools/calibrate.py。
+
+sampling:
+  target_hz: 15              # 完整读一次 5 指矩阵约 50-70ms，15Hz 是保守值
+  data_timeout_ms: 400       # 超过这个时间没有新帧视为断流
+  stuck_high_frames: 40      # 连续多少帧全部顶满，视为传感器卡高
+
+tactile:
+  noise_floor: 5             # 小于等于该值按 0 处理
+  confirm_frames: 3          # 连续多少帧确认接触
+  release_frames: 3          # 连续多少帧确认释放
+  release_ratio: 0.5         # 释放阈值 = 接触阈值 × 该比例
+  per_finger:
+    thumb:  {baseline: 0, contact_threshold: 40, min_cells: 3}
+    index:  {baseline: 0, contact_threshold: 40, min_cells: 3}
+    middle: {baseline: 0, contact_threshold: 40, min_cells: 3}
+    ring:   {baseline: 0, contact_threshold: 40, min_cells: 3}
+    little: {baseline: 0, contact_threshold: 40, min_cells: 3}
+
+# 机器主动输出时的接触检测（与用户输入方向相反，单独一套阈值）
+output_contact:
+  contact_threshold: 60
+  min_cells: 4
+  confirm_frames: 2
+
+input:
+  tap_max_ms: 400            # 短按最长持续时间
+  tap_min_ms: 40             # 过滤抖动
+  long_press_ms: 800         # 达到即触发 HELP，不等释放
+  cooldown_ms: 350           # 一次动作后的冷却
+  slide_window_ms: 150       # 释放后这么快又出现接触，判为滑动/不确定
+  max_contact_fingers: 1     # 超过 1 指同时接触，普通输入判无效
+  session_timeout_ms: 60000  # INPUT 会话最长等待
+
+# 机器输出期间不把接触当用户输入
+input_ignored_while_output: true

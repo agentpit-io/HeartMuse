@@ -1,0 +1,24 @@
+# P0 消息库：4 条固定消息
+# 编码：T=短触，TT=双短触，H=长触，T-H=短触后长触
+
+messages:
+  SOMEONE:
+    label: 有人来了
+    pattern: T
+  WAIT:
+    label: 请稍等
+    pattern: TT
+  HELP_RECEIVED:
+    label: 帮助已收到
+    pattern: H
+  END:
+    label: 结束 / 再见
+    pattern: T-H
+
+# 重复一次就减速、加停顿；第三次以后不再自动重发（交工作人员）
+repeat:
+  max_auto_repeat: 3
+  speed_scale: [1.0, 0.6, 0.4]
+  pause_scale: [1.0, 2.0, 3.0]
+
+session_prefix: demo

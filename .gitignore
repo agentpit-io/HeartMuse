@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.Python
+*.egg-info/
+build/
+dist/
+logs/
+config/baseline.json
+.DS_Store
+.idea/
+.vscode/

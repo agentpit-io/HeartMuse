@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HeartMuse · 工作人员界面</title>
+<style>
+  :root {
+    --bg: #0f1218;
+    --panel: #171c26;
+    --line: #2a3140;
+    --text: #eef2f8;
+    --muted: #8b97ab;
+    --accent: #5b8cff;
+    --ok: #34c77b;
+    --warn: #f0a83c;
+    --alarm: #ff5c5c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 16px; line-height: 1.5;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 18px 24px; border-bottom: 1px solid var(--line);
+  }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; letter-spacing: 0.5px; }
+  .sub { color: var(--muted); font-size: 13px; margin-left: 12px; }
+  main {
+    display: grid; grid-template-columns: 1.15fr 1fr; gap: 18px;
+    padding: 18px 24px 28px; max-width: 1280px; margin: 0 auto;
+  }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+  .panel h2 { margin: 0 0 14px; font-size: 13px; color: var(--muted); font-weight: 500; letter-spacing: 1px; }
+  .state-row { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; }
+  .state { font-size: 34px; font-weight: 700; letter-spacing: 1px; }
+  .badge {
+    padding: 6px 12px; border-radius: 999px; font-size: 14px; border: 1px solid var(--line);
+    background: #10151d;
+  }
+  .badge.info { color: var(--muted); }
+  .badge.input { color: var(--accent); border-color: #33457a; }
+  .badge.success { color: var(--ok); border-color: #226241; }
+  .badge.alert { color: var(--warn); border-color: #5a4420; }
+  .badge.alarm { color: var(--alarm); border-color: #6b2a2a; background: #2a1414; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .fingers { display: flex; gap: 8px; margin: 12px 0 4px; flex-wrap: wrap; }
+  .finger {
+    border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px;
+    min-width: 86px; text-align: center; color: var(--muted); font-size: 14px;
+  }
+  .finger.on { border-color: var(--accent); color: var(--text); background: #18244a; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  button {
+    border: 1px solid var(--line); background: #1b2230; color: var(--text);
+    padding: 12px 14px; border-radius: 10px; font-size: 15px; cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.danger { background: #3a1717; border-color: #7a2f2f; color: #ffb3b3; font-weight: 700; }
+  button.ghost { background: transparent; }
+  .msg { display: flex; flex-direction: column; gap: 6px; }
+  .msg .name { font-size: 15px; }
+  .msg .pat { color: var(--muted); font-size: 12px; }
+  .msg.active { border-color: var(--accent); background: #18244a; }
+  .log { height: 420px; overflow: auto; font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .log div { padding: 4px 0; border-bottom: 1px solid #1d2330; color: var(--muted); }
+  .log .ev { color: var(--text); }
+  .log .alarm { color: var(--alarm); }
+  .row { display: flex; align-items: center; gap: 10px; }
+  label.check { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } .log { height: 260px; } }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>HeartMuse</h1><span class="sub">手心回声 · 工作人员界面</span></div>
+  <div class="meta" id="conn">连接中…</div>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>当前状态</h2>
+    <div class="state-row">
+      <div class="state" id="state">—</div>
+      <div class="badge info" id="badge">—</div>
+    </div>
+    <div class="meta" id="meta">—</div>
+
+    <div class="fingers" id="fingers"></div>
+
+    <h2 style="margin-top:22px">选择消息</h2>
+    <div class="grid" id="messages"></div>
+
+    <div class="grid" style="margin-top:12px">
+      <button class="primary" id="btn-send">发送</button>
+      <button id="btn-input">开始输入</button>
+      <button id="btn-clear">清除提示</button>
+      <button id="btn-baseline">采集基线</button>
+    </div>
+
+    <div class="grid" style="margin-top:16px">
+      <button class="danger" id="btn-estop">急停</button>
+      <div>
+        <label class="check"><input type="checkbox" id="reset-check"> 我已检查现场</label>
+        <button class="ghost" id="btn-reset" style="width:100%;margin-top:6px">复位</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>事件日志</h2>
+    <div class="log" id="log"></div>
+  </section>
+</main>
+
+<script>
+const STATE_LABEL = {
+  IDLE: "待机", READY: "已选择", APPROACH: "接近中", SENDING: "发送中",
+  WAIT_ACK: "等待回应", INPUT: "输入中", RETRY: "准备重发", CONFIRMED: "已确认",
+  NEED_ALERT: "需要帮助", HELP: "求助", FAULT: "故障", ESTOP: "急停"
+};
+const FINGER_LABEL = { thumb: "拇指", index: "食指", middle: "中指", ring: "无名指", little: "小指" };
+const LEVEL_CLASS = { info: "info", input: "input", success: "success", alert: "alert", alarm: "alarm" };
+
+let selected = null;
+let lastSeq = 0;
+let listening = false;
+
+function post(action, extra = {}) {
+  return fetch("/api/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...extra })
+  }).then(r => r.json());
+}
+
+function renderStatus(s) {
+  selected = s.message ? s.message.id : selected;
+  document.getElementById("state").textContent = STATE_LABEL[s.state] || s.state;
+  const badge = document.getElementById("badge");
+  badge.textContent = s.badge.text;
+  badge.className = "badge " + (LEVEL_CLASS[s.badge.level] || "info");
+
+  document.getElementById("meta").textContent =
+    `消息：${s.message ? s.message.label + "（" + s.message.pattern + "）" : "未选择"}` +
+    ` · 重发：${s.repeat_count}` +
+    ` · 数据：${s.data_healthy ? "正常" : "异常"}` +
+    ` · 运动：${s.motion_busy ? "进行中" : "静止"}`;
+
+  document.getElementById("conn").textContent =
+    `${s.backend} · ${s.connected ? "已连接" : "未连接"} · ${s.log_seq} 条事件`;
+
+  const fingers = document.getElementById("fingers");
+  fingers.innerHTML = "";
+  (s.fingers || []).forEach(f => {
+    const el = document.createElement("div");
+    el.className = "finger" + (f.contact ? " on" : "");
+    el.textContent = `${FINGER_LABEL[f.finger] || f.finger}${f.contact ? " ●" : ""}`;
+    fingers.appendChild(el);
+  });
+
+  listening = s.state === "INPUT";
+  document.getElementById("btn-input").textContent = listening ? "停止输入" : "开始输入";
+
+  document.querySelectorAll("#messages .msg").forEach(b => {
+    b.classList.toggle("active", b.dataset.id === selected);
+  });
+}
+
+function renderMessages(messages) {
+  const box = document.getElementById("messages");
+  box.innerHTML = "";
+  Object.entries(messages).forEach(([id, m]) => {
+    const btn = document.createElement("button");
+    btn.className = "msg";
+    btn.dataset.id = id;
+    btn.innerHTML = `<span class="name">${m.label}</span><span class="pat">${m.pattern}</span>`;
+    btn.onclick = async () => {
+      const r = await post("select", { message_id: id });
+      if (!r.ok) alert("当前状态不能选择消息");
+      refresh();
+    };
+    box.appendChild(btn);
+  });
+}
+
+function renderEvents(events) {
+  const log = document.getElementById("log");
+  const nearBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+  events.forEach(e => {
+    if (e.seq <= lastSeq) return;
+    lastSeq = e.seq;
+    const line = document.createElement("div");
+    const detail = Object.entries(e)
+      .filter(([k]) => !["seq", "ts", "monotonic_ms", "event"].includes(k))
+      .map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`)
+      .join(" ");
+    line.className = "ev" + (["estop", "fault", "badge"].includes(e.event) ? " alarm" : "");
+    line.textContent = `${e.ts.slice(11, 19)} ${e.event} ${detail}`;
+    log.appendChild(line);
+  });
+  while (log.children.length > 180) log.removeChild(log.firstChild);
+  if (nearBottom) log.scrollTop = log.scrollHeight;
+}
+
+async function refresh() {
+  try {
+    const [status, events] = await Promise.all([
+      fetch("/api/status").then(r => r.json()),
+      fetch(`/api/events?since=${lastSeq}`).then(r => r.json())
+    ]);
+    renderStatus(status);
+    renderEvents(events.events);
+  } catch (err) {
+    document.getElementById("conn").textContent = "连接断开";
+  }
+}
+
+document.getElementById("btn-send").onclick = async () => {
+  const r = await post("send");
+  if (!r.ok) alert("发送被拒绝：当前状态不允许，或手指未释放");
+  refresh();
+};
+document.getElementById("btn-input").onclick = async () => {
+  const r = await post(listening ? "input_stop" : "input_start");
+  if (!r.ok) alert("无法开始输入：请确认手静止、手指已离开、数据正常");
+  refresh();
+};
+document.getElementById("btn-clear").onclick = async () => { await post("clear_alert"); refresh(); };
+document.getElementById("btn-baseline").onclick = async () => {
+  if (!confirm("请确认手静止且无人接触，采集约 2 秒基线")) return;
+  const r = await post("baseline");
+  if (!r.ok) alert("基线采集失败：请检查状态或手指是否离开");
+  refresh();
+};
+document.getElementById("btn-estop").onclick = async () => {
+  if (!confirm("确认急停？将立即停止并锁定运动")) return;
+  await post("estop");
+  refresh();
+};
+document.getElementById("btn-reset").onclick = async () => {
+  const confirmed = document.getElementById("reset-check").checked;
+  const r = await post("reset", { confirmed });
+  if (!r.ok) alert(r.detail || "复位失败");
+  refresh();
+};
+
+fetch("/api/messages").then(r => r.json()).then(d => renderMessages(d.messages));
+setInterval(refresh, 500);
+refresh();
+</script>
+</body>
+</html>

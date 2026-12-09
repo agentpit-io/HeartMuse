@@ -1,0 +1,324 @@
+"""HandIO：唯一的硬件通信层。
+
+- 后台线程持续读取五指触觉矩阵，给每帧打单调时钟时间戳；
+- 业务层只拿带时间戳的帧，不读缓存值；
+- 动作执行接口是 _execute_pose（下划线私有），只允许 MotionArbiter/Player 调用；
+- 提供 MockHand，无硬件时也能跑完整对话与测试。
+"""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from typing import Any, List, Optional, Protocol, Sequence
+
+from .types import TactileFrame, matrix_from_backend
+
+
+class DataTimeout(RuntimeError):
+    """触觉数据超时（断流）。"""
+
+
+class HandIOError(RuntimeError):
+    """硬件通信或动作执行失败。"""
+
+
+class HandBackend(Protocol):
+    def is_connected(self) -> bool: ...
+    def read_joint_state(self) -> List[int]: ...
+    def read_matrix(self) -> Any: ...
+    def execute_pose(self, pose: Sequence[int], speed: int, torque: int) -> None: ...
+    def stop(self) -> None: ...
+    def close(self) -> None: ...
+
+
+class RealL6Backend:
+    """LinkerHand L6（CAN）后端。SDK 只在真正连接时导入。"""
+
+    def __init__(
+        self,
+        hand_type: str = "left",
+        hand_joint: str = "L6",
+        can: str = "can0",
+        sdk_path: str = "",
+        speed: int = 35,
+        torque: int = 50,
+        open_on_start: bool = True,
+    ):
+        if sdk_path:
+            sys.path.insert(0, sdk_path)
+        try:
+            from LinkerHand.linker_hand_api import LinkerHandApi  # type: ignore
+        except Exception as exc:  # pragma: no cover - 依赖真实硬件环境
+            raise HandIOError(
+                "无法导入 LinkerHand SDK。请先安装 linkerhand-python-sdk，"
+                "或在 system.yaml 的 hand.sdk_path 指向 SDK 目录。"
+            ) from exc
+
+        self.speed = int(speed)
+        self.torque = int(torque)
+        self._hand = LinkerHandApi(hand_type=hand_type, hand_joint=hand_joint, can=can)
+        time.sleep(0.3)
+        self._apply_limits()
+        if open_on_start:
+            self.execute_pose([255, 179, 255, 255, 255, 255], self.speed, self.torque)
+
+    def _apply_limits(self) -> None:
+        try:
+            self._hand.set_joint_speed([self.speed] * 6)
+        except Exception:
+            pass
+        try:
+            self._hand.set_torque([self.torque] * 6)
+        except Exception:
+            pass
+
+    def is_connected(self) -> bool:
+        try:
+            return self._hand is not None
+        except Exception:
+            return False
+
+    def read_joint_state(self) -> List[int]:
+        return [int(v) for v in self._hand.get_state()]
+
+    def read_matrix(self) -> Any:
+        # get_matrix_touch 会依次查询 0xB1..0xB5，返回 (5,12,6) 的数组
+        return self._hand.get_matrix_touch()
+
+    def execute_pose(self, pose: Sequence[int], speed: int, torque: int) -> None:
+        if speed != self.speed:
+            self.speed = int(speed)
+            self._hand.set_joint_speed([self.speed] * 6)
+        if torque != self.torque:
+            self.torque = int(torque)
+            self._hand.set_torque([self.torque] * 6)
+        self._hand.finger_move([int(v) for v in pose])
+
+    def stop(self) -> None:
+        """尽力停止：把当前关节位置重新作为目标，并降速。
+
+        L6 SDK 没有独立的 stop 指令，因此这是“保持当前位置”的兜底，
+        真正的急停应以物理断电为准（方案中已定义）。
+        """
+        try:
+            self._hand.set_joint_speed([10] * 6)
+            state = self.read_joint_state()
+            self._hand.finger_move(state)
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        try:
+            if hasattr(self._hand, "close_can"):
+                self._hand.close_can()
+        except Exception:
+            pass
+
+
+class MockBackend:
+    """无硬件模拟：触觉矩阵默认全 0，可通过 inject_touch 注入按压。"""
+
+    def __init__(self, speed: int = 35, torque: int = 50):
+        self.speed = speed
+        self.torque = torque
+        self._lock = threading.Lock()
+        self._matrix = [[[0] * 6 for _ in range(12)] for _ in range(5)]
+        self._state = [255, 179, 255, 255, 255, 255]
+        self.pose_history: List[List[int]] = []
+
+    def is_connected(self) -> bool:
+        return True
+
+    def read_joint_state(self) -> List[int]:
+        with self._lock:
+            return list(self._state)
+
+    def read_matrix(self) -> Any:
+        with self._lock:
+            return [[list(row) for row in finger] for finger in self._matrix]
+
+    def execute_pose(self, pose: Sequence[int], speed: int, torque: int) -> None:
+        with self._lock:
+            self._state = [int(v) for v in pose]
+            self.pose_history.append(self._state)
+        time.sleep(0.01)
+
+    def stop(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    # ---------- 测试/演示辅助 ----------
+    def inject_touch(self, fingers: Sequence[int], value: int = 200, cells: int = 8) -> None:
+        """在指定手指的阵列中心注入一片凸起。"""
+        with self._lock:
+            for finger in fingers:
+                for r in range(2, 10):
+                    for c in range(1, 5):
+                        if cells <= 0:
+                            break
+                        self._matrix[finger][r][c] = value
+                        cells -= 1
+
+    def clear_touch(self) -> None:
+        with self._lock:
+            self._matrix = [[[0] * 6 for _ in range(12)] for _ in range(5)]
+
+
+class HandIO:
+    def __init__(
+        self,
+        backend: HandBackend,
+        target_hz: float = 15.0,
+        data_timeout_ms: int = 400,
+        stuck_high_frames: int = 40,
+    ):
+        self.backend = backend
+        self.target_hz = max(1.0, float(target_hz))
+        self.data_timeout_ms = int(data_timeout_ms)
+        self.stuck_high_frames = int(stuck_high_frames)
+
+        self._lock = threading.Lock()
+        self._latest: Optional[TactileFrame] = None
+        self._last_ok_ms = 0.0
+        self._stuck_count = 0
+        self._running = False
+        self._thread: Optional[threading.Thread] = None
+        self._error: Optional[str] = None
+
+    # ---------- 生命周期 ----------
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self._thread = threading.Thread(target=self._poll_loop, name="hand-io", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+    def close(self) -> None:
+        self.stop()
+        try:
+            self.backend.close()
+        except Exception:
+            pass
+
+    def _poll_loop(self) -> None:
+        period = 1.0 / self.target_hz
+        while self._running:
+            started = time.monotonic()
+            try:
+                raw = self.backend.read_matrix()
+                matrix = matrix_from_backend(raw)
+                now_ms = time.monotonic() * 1000.0
+                frame = TactileFrame(timestamp_ms=now_ms, matrix=matrix)
+                with self._lock:
+                    self._latest = frame
+                    self._last_ok_ms = now_ms
+                    self._error = None
+                    if self._is_stuck(matrix):
+                        self._stuck_count += 1
+                    else:
+                        self._stuck_count = 0
+            except Exception as exc:  # 断流/通信异常
+                with self._lock:
+                    self._error = f"{type(exc).__name__}: {exc}"
+            elapsed = time.monotonic() - started
+            time.sleep(max(0.0, period - elapsed))
+
+    def _is_stuck(self, matrix) -> bool:
+        # 五指同时全部顶满，几乎不可能是正常接触，判为传感器卡高
+        for finger in matrix:
+            if max(max(row) for row in finger) < 255:
+                return False
+        return True
+
+    # ---------- 读取 ----------
+    def latest_frame(self) -> Optional[TactileFrame]:
+        with self._lock:
+            return self._latest
+
+    def read_tactile_frame(self, timeout_ms: Optional[int] = None) -> TactileFrame:
+        timeout = self.data_timeout_ms * 2 if timeout_ms is None else timeout_ms
+        with self._lock:
+            frame = self._latest
+            last_ok = self._last_ok_ms
+            error = self._error
+        age = time.monotonic() * 1000.0 - last_ok
+        if frame is None or age > timeout:
+            raise DataTimeout(f"触觉数据超过 {timeout}ms 未更新: {error or 'no frame'}")
+        return frame
+
+    def read_joint_state(self) -> List[int]:
+        return self.backend.read_joint_state()
+
+    def data_healthy(self) -> bool:
+        with self._lock:
+            last_ok = self._last_ok_ms
+            stuck = self._stuck_count
+        age = time.monotonic() * 1000.0 - last_ok
+        return age <= self.data_timeout_ms and stuck < self.stuck_high_frames
+
+    def last_error(self) -> Optional[str]:
+        with self._lock:
+            return self._error
+
+    # ---------- 动作（只允许仲裁器调用） ----------
+    def _execute_pose(self, pose: Sequence[int], speed: int, torque: int) -> None:
+        self.backend.execute_pose(pose, speed, torque)
+
+    def emergency_stop(self) -> None:
+        self.backend.stop()
+
+    def is_connected(self) -> bool:
+        try:
+            return self.backend.is_connected()
+        except Exception:
+            return False
+
+
+def open_hand_io(config) -> HandIO:
+    """按配置创建 HandIO（auto 优先真机，失败回退 mock）。"""
+    hand_cfg = config.system.get("hand", {})
+    sampling = config.thresholds.get("sampling", {})
+    backend_name = str(hand_cfg.get("backend", "auto")).lower()
+
+    backend: HandBackend
+    if backend_name == "mock":
+        backend = MockBackend(speed=int(hand_cfg.get("speed", 35)), torque=int(hand_cfg.get("torque", 50)))
+    elif backend_name == "real":
+        backend = RealL6Backend(
+            hand_type=str(hand_cfg.get("hand_type", "left")),
+            hand_joint=str(hand_cfg.get("hand_joint", "L6")),
+            can=str(hand_cfg.get("can", "can0")),
+            sdk_path=str(hand_cfg.get("sdk_path", "")),
+            speed=int(hand_cfg.get("speed", 35)),
+            torque=int(hand_cfg.get("torque", 50)),
+            open_on_start=bool(hand_cfg.get("open_on_start", True)),
+        )
+    else:  # auto
+        try:
+            backend = RealL6Backend(
+                hand_type=str(hand_cfg.get("hand_type", "left")),
+                hand_joint=str(hand_cfg.get("hand_joint", "L6")),
+                can=str(hand_cfg.get("can", "can0")),
+                sdk_path=str(hand_cfg.get("sdk_path", "")),
+                speed=int(hand_cfg.get("speed", 35)),
+                torque=int(hand_cfg.get("torque", 50)),
+                open_on_start=bool(hand_cfg.get("open_on_start", True)),
+            )
+        except Exception as exc:
+            print(f"[hand] 真机连接失败，回退 MockHand: {exc}")
+            backend = MockBackend(speed=int(hand_cfg.get("speed", 35)), torque=int(hand_cfg.get("torque", 50)))
+
+    return HandIO(
+        backend,
+        target_hz=float(sampling.get("target_hz", 15)),
+        data_timeout_ms=int(sampling.get("data_timeout_ms", 400)),
+        stuck_high_frames=int(sampling.get("stuck_high_frames", 40)),
+    )

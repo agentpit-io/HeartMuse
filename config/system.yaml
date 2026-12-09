@@ -1,0 +1,28 @@
+# 运行时配置
+
+hand:
+  backend: auto        # auto | real | mock（auto 先试真机，失败回退 mock 并告警）
+  hand_type: left
+  hand_joint: L6
+  can: can0
+  sdk_path: ""         # 可选：LinkerHand SDK 路径；留空则依赖已安装的 SDK
+  speed: 35
+  torque: 50
+  open_on_start: true
+  open_on_close: true
+
+logging:
+  path: logs/events.jsonl
+  echo_console: true
+
+ui:
+  host: 127.0.0.1
+  port: 8765
+
+safety:
+  watchdog_ms: 6000
+  require_release_before_output: true
+  estop_requires_manual_reset: true
+
+brain:
+  poll_interval_ms: 20

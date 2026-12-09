@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "heartmuse"
+version = "0.1.0"
+description = "HeartMuse（手心回声）：让灵巧手同时做触觉显示器和触觉键盘"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "agentpit-io" }]
+dependencies = ["PyYAML>=6.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+heartmuse-ui = "heartmuse.ui.server:main"
+
+[tool.setuptools.packages.find]
+include = ["heartmuse*"]
+
+[tool.setuptools.package-data]
+"heartmuse.ui" = ["static/*.html"]
