@@ -172,6 +172,7 @@ def _open_real_backend(config):
     from .hand_io import RealL6Backend
 
     hand_cfg = config.system.get("hand", {})
+    sampling = config.thresholds.get("sampling", {})
     return RealL6Backend(
         hand_type=str(hand_cfg.get("hand_type", "left")),
         hand_joint=str(hand_cfg.get("hand_joint", "L6")),
@@ -180,4 +181,5 @@ def _open_real_backend(config):
         speed=int(hand_cfg.get("speed", 35)),
         torque=int(hand_cfg.get("torque", 50)),
         open_on_start=False,
+        spread=bool(sampling.get("spread", False)),
     )

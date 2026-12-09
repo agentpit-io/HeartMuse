@@ -69,6 +69,7 @@ class RealL6Backend:
         speed: int = 35,
         torque: int = 50,
         open_on_start: bool = True,
+        spread: bool = False,
     ):
         resolved = _resolve_sdk_path(sdk_path)
         if resolved:
@@ -83,6 +84,8 @@ class RealL6Backend:
 
         self.speed = int(speed)
         self.torque = int(torque)
+        self.spread = bool(spread)
+        self._spread_index = 0
         self._hand = LinkerHandApi(hand_type=hand_type, hand_joint=hand_joint, can=can)
         time.sleep(0.3)
         self._apply_limits()
@@ -109,8 +112,27 @@ class RealL6Backend:
         return [int(v) for v in self._hand.get_state()]
 
     def read_matrix(self) -> Any:
-        # get_matrix_touch 会依次查询 0xB1..0xB5，返回 (5,12,6) 的数组
-        return self._hand.get_matrix_touch()
+        if not self.spread:
+            # 一次性连发 5 帧，返回 (5,12,6)
+            return self._hand.get_matrix_touch()
+        # 分散轮询：每次只发 1 帧，5 次凑齐五指，避免连续突发把触觉板刷死
+        getters = [
+            self._hand.get_thumb_matrix_touch,
+            self._hand.get_index_matrix_touch,
+            self._hand.get_middle_matrix_touch,
+            self._hand.get_ring_matrix_touch,
+            self._hand.get_little_matrix_touch,
+        ]
+        getters[self._spread_index % 5](sleep_time=0.005)
+        self._spread_index += 1
+        stored = self._hand.hand
+        return [
+            stored.thumb_matrix.tolist(),
+            stored.index_matrix.tolist(),
+            stored.middle_matrix.tolist(),
+            stored.ring_matrix.tolist(),
+            stored.little_matrix.tolist(),
+        ]
 
     def execute_pose(self, pose: Sequence[int], speed: int, torque: int) -> None:
         if speed != self.speed:
@@ -200,11 +222,16 @@ class HandIO:
         target_hz: float = 15.0,
         data_timeout_ms: int = 400,
         stuck_high_frames: int = 40,
+        rest_every_s: float = 0.0,
+        rest_s: float = 0.0,
     ):
         self.backend = backend
         self.target_hz = max(1.0, float(target_hz))
         self.data_timeout_ms = int(data_timeout_ms)
         self.stuck_high_frames = int(stuck_high_frames)
+        self.rest_every_s = max(0.0, float(rest_every_s))
+        self.rest_s = max(0.0, float(rest_s))
+        self._next_rest = float("inf")
 
         self._lock = threading.Lock()
         self._latest: Optional[TactileFrame] = None
@@ -257,7 +284,12 @@ class HandIO:
 
     def _poll_loop(self) -> None:
         period = 1.0 / self.target_hz
+        self._next_rest = time.monotonic() + self.rest_every_s if self.rest_every_s else float("inf")
         while self._running:
+            # 周期性让触觉板休息，避免持续查询累积把固件刷死
+            if time.monotonic() >= self._next_rest:
+                time.sleep(self.rest_s)
+                self._next_rest = time.monotonic() + self.rest_every_s
             started = time.monotonic()
             try:
                 raw = self.backend.read_matrix()
@@ -359,6 +391,7 @@ def open_hand_io(config) -> HandIO:
             speed=int(hand_cfg.get("speed", 35)),
             torque=int(hand_cfg.get("torque", 50)),
             open_on_start=bool(hand_cfg.get("open_on_start", True)),
+            spread=bool(sampling.get("spread", False)),
         )
     else:  # auto
         try:
@@ -370,6 +403,7 @@ def open_hand_io(config) -> HandIO:
                 speed=int(hand_cfg.get("speed", 35)),
                 torque=int(hand_cfg.get("torque", 50)),
                 open_on_start=bool(hand_cfg.get("open_on_start", True)),
+                spread=bool(sampling.get("spread", False)),
             )
         except Exception as exc:
             print(f"[hand] 真机连接失败，回退 MockHand: {exc}")
@@ -380,4 +414,6 @@ def open_hand_io(config) -> HandIO:
         target_hz=float(sampling.get("target_hz", 15)),
         data_timeout_ms=int(sampling.get("data_timeout_ms", 400)),
         stuck_high_frames=int(sampling.get("stuck_high_frames", 40)),
+        rest_every_s=float(sampling.get("rest_every_s", 0)),
+        rest_s=float(sampling.get("rest_s", 0)),
     )
