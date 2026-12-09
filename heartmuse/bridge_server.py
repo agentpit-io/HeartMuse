@@ -37,8 +37,8 @@ OPEN = [255, 179, 255, 255, 255, 255]
 PRE = [220, 170, 220, 220, 220, 220]
 WAVE_A = [255, 179, 150, 150, 255, 255]
 WAVE_B = OPEN
-# 击掌邀请：只让食指缓慢伸收一点，其余手指保持张开；不合拢、不抓握。
-BECKON = [255, 179, 205, 255, 255, 255]
+# 击掌邀请：食指/中指/无名指/小指一起缓慢伸收一点（拇指不动）；不合拢、不抓握。
+BECKON = [255, 179, 205, 215, 225, 235]
 
 ALLOWED = {"greet", "wave", "open_palm", "rest", "high_five"}
 HIGH_FIVE_WAIT_S = 10.0
@@ -124,7 +124,7 @@ class HandBridge:
         return int((time.monotonic() - started) * 1000)
 
     def play_high_five(self, send) -> dict:
-        """张掌等待击掌：食指缓慢伸收邀请，不动其他手指、不合拢、不靠近。
+        """张掌等待击掌：四指一起缓慢伸收邀请，拇指不动、不合拢、不靠近。
 
         安全前提由部署方保证（软包覆掌面、限力矩、成人陪同）；
         本方法不做任何抓握动作，等待期间只接受 stop。
@@ -161,7 +161,7 @@ class HandBridge:
                 self.logger.log("bridge_high_five_wait", timeout_s=HIGH_FIVE_WAIT_S)
 
                 # 3) 主动邀请 + 接触检测：
-                #    - 每轮先让食指缓慢伸收一次（其余手指保持张开），再静止采样；
+                #    - 每轮让四指一起缓慢伸收一次（拇指保持不动），再静止采样；
                 #    - 只在静止窗口判定触觉，避免把主动动作误判成儿童接触。
                 deadline = time.monotonic() + HIGH_FIVE_WAIT_S
                 touched = False
