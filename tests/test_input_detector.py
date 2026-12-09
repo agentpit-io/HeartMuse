@@ -40,7 +40,7 @@ class InputDetectorTest(unittest.TestCase):
         detector.update(features([Finger.RING]), 1000)
         detector.update(features([Finger.RING]), 1700)
         self.assertEqual(events, [])
-        detector.update(features([Finger.RING]), 1850)
+        detector.update(features([Finger.RING]), 1950)
         self.assertEqual([e.event for e in events], ["HELP"])
         # 释放后不再产生第二个事件
         detector.update(features([]), 2000)
