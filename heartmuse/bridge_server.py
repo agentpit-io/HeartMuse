@@ -253,7 +253,7 @@ def make_handler(bridge: HandBridge):
         send(websocket, {"type": "state", "busy": True, "action": name})
         try:
             if name == "high_five":
-                info = bridge.play_high_five(send)
+                info = bridge.play_high_five(lambda payload: send(websocket, payload))
                 send(websocket, {"type": "done", "request_id": request_id,
                                  "ok": True, "touched": bool(info.get("touched")),
                                  "fingers": info.get("fingers"),
