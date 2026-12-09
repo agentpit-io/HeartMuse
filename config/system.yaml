@@ -7,8 +7,10 @@ hand:
   can: can0
   sdk_path: ""         # 可选：LinkerHand SDK 路径；留空时依次尝试环境变量
                        # HEARTMUSE_SDK_PATH 和 ~/linkerhand-python-sdk
-  speed: 35
-  torque: 50
+  # 触觉输入/演示以“保持姿态”为主，低力矩足够，且能显著降低供电压力。
+  # L6 官方最大电流 5.6A；若电源只有 2.5A，务必用低力矩。
+  speed: 20
+  torque: 10
   open_on_start: true
   open_on_close: true
 

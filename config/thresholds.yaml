@@ -7,10 +7,10 @@
 # 换手、换机器或重新装配后，必须重新跑 tools/calibrate.py。
 
 sampling:
-  target_hz: 20              # 分散模式下每次只查 1 根手指，20 次/秒 ≈ 每指 4Hz
-  spread: true               # true=单指轮询（无突发）；false=一次连查五指
-  rest_every_s: 5            # 每 5 秒让触觉板休息一次
-  rest_s: 1.0
+  target_hz: 5               # 五指整读模式，实测 5.5Hz 可稳定跑满 150 秒
+  spread: false              # false=一次连查五指；true=单指轮询（无突发）
+  rest_every_s: 0            # 需要时可用“每 N 秒休息”进一步降压
+  rest_s: 0
   data_timeout_ms: 600       # 超过这个时间没有新帧视为断流
   stuck_high_frames: 40      # 连续多少帧全部顶满，视为传感器卡高
 
@@ -33,7 +33,7 @@ output_contact:
   confirm_frames: 2
 
 input:
-  tap_max_ms: 1000           # 短按最长持续时间（每指 4Hz 下建议按 0.6-0.9 秒）
+  tap_max_ms: 600            # 短按最长持续时间（5Hz 下建议按 0.5-0.6 秒）
   tap_min_ms: 60             # 过滤抖动
   long_press_ms: 900         # 达到即触发 HELP，不等释放
   cooldown_ms: 500           # 一次动作后的冷却
