@@ -7,9 +7,11 @@
 """
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, List, Optional, Protocol, Sequence
 
 from .types import TactileFrame, matrix_from_backend
@@ -21,6 +23,19 @@ class DataTimeout(RuntimeError):
 
 class HandIOError(RuntimeError):
     """硬件通信或动作执行失败。"""
+
+
+def _resolve_sdk_path(configured: str = "") -> str:
+    """按顺序找 LinkerHand SDK：配置路径 → 环境变量 → 家目录默认位置。"""
+    candidates = [
+        configured,
+        os.environ.get("HEARTMUSE_SDK_PATH", ""),
+        str(Path.home() / "linkerhand-python-sdk"),
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_dir():
+            return candidate
+    return ""
 
 
 class HandBackend(Protocol):
@@ -45,8 +60,9 @@ class RealL6Backend:
         torque: int = 50,
         open_on_start: bool = True,
     ):
-        if sdk_path:
-            sys.path.insert(0, sdk_path)
+        resolved = _resolve_sdk_path(sdk_path)
+        if resolved:
+            sys.path.insert(0, resolved)
         try:
             from LinkerHand.linker_hand_api import LinkerHandApi  # type: ignore
         except Exception as exc:  # pragma: no cover - 依赖真实硬件环境

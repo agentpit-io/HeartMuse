@@ -58,7 +58,7 @@ python -m heartmuse.ui.server --mock
 ### 3.1 前置
 
 - LinkerHand L6 左手（CAN 接口，1 Mbps）
-- `linkerhand-python-sdk` 已安装（或在 `config/system.yaml` 的 `hand.sdk_path` 指定路径）
+- `linkerhand-python-sdk` 已安装；SDK 路径会按「`config/system.yaml` 的 `hand.sdk_path` → 环境变量 `HEARTMUSE_SDK_PATH` → `~/linkerhand-python-sdk`」自动查找
 - CAN 已拉起：`sudo ip link set can0 up type can bitrate 1000000`
 
 ### 3.2 标定与检查

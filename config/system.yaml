@@ -5,7 +5,8 @@ hand:
   hand_type: left
   hand_joint: L6
   can: can0
-  sdk_path: ""         # 可选：LinkerHand SDK 路径；留空则依赖已安装的 SDK
+  sdk_path: ""         # 可选：LinkerHand SDK 路径；留空时依次尝试环境变量
+                       # HEARTMUSE_SDK_PATH 和 ~/linkerhand-python-sdk
   speed: 35
   torque: 50
   open_on_start: true
