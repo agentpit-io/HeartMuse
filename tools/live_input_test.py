@@ -37,6 +37,8 @@ def main() -> None:
 
     config = load_config(args.config_dir)
     config.system.setdefault("hand", {})["backend"] = "mock" if args.mock else "real"
+    # 只读测试：不发送任何动作，连开机张开姿态也跳过
+    config.system.setdefault("hand", {})["open_on_start"] = False
     # 让输入会话覆盖整个测试时段，避免中途超时退出
     config.thresholds.setdefault("input", {})["session_timeout_ms"] = int(args.seconds * 1000) + 5000
     engine = Engine(config)
@@ -68,8 +70,9 @@ def main() -> None:
             if time.monotonic() - last_status >= 5.0:
                 last_status = time.monotonic()
                 status = engine.status()
+                peaks = [f["peak"] for f in status["fingers"]]
                 print(
-                    f"  state={status['state']} contacts={status['contacts']} "
+                    f"  state={status['state']} contacts={status['contacts']} peaks={peaks} "
                     f"badge={status['badge']['text']} data={'OK' if status['data_healthy'] else 'BAD'}",
                     flush=True,
                 )

@@ -7,15 +7,16 @@
 # 换手、换机器或重新装配后，必须重新跑 tools/calibrate.py。
 
 sampling:
-  target_hz: 8               # 完整读一次 5 指矩阵约 50-70ms；实测 15Hz 长时间
-                             # 轮询会把 L6 触觉板刷成“只收不回”，8Hz 留出空闲
-  data_timeout_ms: 400       # 超过这个时间没有新帧视为断流
+  target_hz: 5               # 完整读一次 5 指矩阵约 50-70ms。实测 15Hz 和 8Hz
+                             # 都会被 L6 触觉板刷成“只收不回”，5.5Hz 可稳定跑满
+                             # 150 秒；这里取 5Hz，给触觉板留足空闲
+  data_timeout_ms: 600       # 超过这个时间没有新帧视为断流（5Hz 下一帧 200ms）
   stuck_high_frames: 40      # 连续多少帧全部顶满，视为传感器卡高
 
 tactile:
   noise_floor: 5             # 小于等于该值按 0 处理
-  confirm_frames: 3          # 连续多少帧确认接触
-  release_frames: 3          # 连续多少帧确认释放
+  confirm_frames: 2          # 5Hz 下连续 2 帧 ≈ 400ms 确认接触
+  release_frames: 2          # 连续 2 帧确认释放
   release_ratio: 0.5         # 释放阈值 = 接触阈值 × 该比例
   per_finger:
     thumb:  {baseline: 0, contact_threshold: 40, min_cells: 3}
@@ -31,10 +32,10 @@ output_contact:
   confirm_frames: 2
 
 input:
-  tap_max_ms: 400            # 短按最长持续时间
-  tap_min_ms: 40             # 过滤抖动
-  long_press_ms: 800         # 达到即触发 HELP，不等释放
-  cooldown_ms: 350           # 一次动作后的冷却
+  tap_max_ms: 600            # 短按最长持续时间（5Hz 下建议按 0.5-0.7 秒）
+  tap_min_ms: 60             # 过滤抖动
+  long_press_ms: 900         # 达到即触发 HELP，不等释放
+  cooldown_ms: 500           # 一次动作后的冷却
   slide_window_ms: 150       # 释放后这么快又出现接触，判为滑动/不确定
   max_contact_fingers: 1     # 超过 1 指同时接触，普通输入判无效
   session_timeout_ms: 60000  # INPUT 会话最长等待
