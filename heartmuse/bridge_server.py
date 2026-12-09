@@ -37,6 +37,8 @@ OPEN = [255, 179, 255, 255, 255, 255]
 PRE = [220, 170, 220, 220, 220, 220]
 WAVE_A = [255, 179, 150, 150, 255, 255]
 WAVE_B = OPEN
+# 击掌邀请：只让食指缓慢伸收一点，其余手指保持张开；不合拢、不抓握。
+BECKON = [255, 179, 205, 255, 255, 255]
 
 ALLOWED = {"greet", "wave", "open_palm", "rest", "high_five"}
 HIGH_FIVE_WAIT_S = 10.0
@@ -122,7 +124,7 @@ class HandBridge:
         return int((time.monotonic() - started) * 1000)
 
     def play_high_five(self, send) -> dict:
-        """张掌定格，等待儿童接触；只张开、不合拢、不移动。
+        """张掌等待击掌：食指缓慢伸收邀请，不动其他手指、不合拢、不靠近。
 
         安全前提由部署方保证（软包覆掌面、限力矩、成人陪同）；
         本方法不做任何抓握动作，等待期间只接受 stop。
@@ -158,27 +160,41 @@ class HandBridge:
                       "action": "high_five"})
                 self.logger.log("bridge_high_five_wait", timeout_s=HIGH_FIVE_WAIT_S)
 
-                # 3) 等待接触：≥2 指同时确认（TactileProcessor 自带连续帧确认）
+                # 3) 主动邀请 + 接触检测：
+                #    - 每轮先让食指缓慢伸收一次（其余手指保持张开），再静止采样；
+                #    - 只在静止窗口判定触觉，避免把主动动作误判成儿童接触。
                 deadline = time.monotonic() + HIGH_FIVE_WAIT_S
                 touched = False
                 info = {}
+                self.logger.log("bridge_high_five_beckon", action="high_five")
                 while time.monotonic() < deadline:
                     if self.cancel.is_set():
                         raise Cancelled("cancelled")
-                    try:
-                        frame = self.hand.read_tactile_frame(timeout_ms=200)
-                    except Exception:
-                        time.sleep(0.1)
-                        continue
-                    features = tactile.update(frame)
-                    contact = [f for f in features if f.contact]
-                    if len(contact) >= 2:
-                        touched = True
-                        info = {
-                            "fingers": len(contact),
-                            "peak": max(f.peak for f in features),
-                            "duration_ms": int((time.monotonic() - started) * 1000),
-                        }
+                    self._move(BECKON)
+                    self._sleep(420)
+                    self._move(OPEN)
+                    self._sleep(420)
+
+                    sample_deadline = min(deadline, time.monotonic() + 0.7)
+                    while time.monotonic() < sample_deadline:
+                        if self.cancel.is_set():
+                            raise Cancelled("cancelled")
+                        try:
+                            frame = self.hand.read_tactile_frame(timeout_ms=150)
+                        except Exception:
+                            time.sleep(0.05)
+                            continue
+                        features = tactile.update(frame)
+                        contact = [f for f in features if f.contact]
+                        if len(contact) >= 2:
+                            touched = True
+                            info = {
+                                "fingers": len(contact),
+                                "peak": max(f.peak for f in features),
+                                "duration_ms": int((time.monotonic() - started) * 1000),
+                            }
+                            break
+                    if touched:
                         break
 
                 if touched:
