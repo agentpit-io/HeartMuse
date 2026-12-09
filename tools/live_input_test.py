@@ -12,7 +12,8 @@
     任意手指长按 0.8 秒以上 → 应识别 HELP
 
 安全说明：本工具只打印识别结果，不把事件交给对话状态机，
-因此不会触发任何重发或运动；手全程保持静止。
+因此不会触发任何重发或运动。启动时会低速张开一次到已知姿态，
+之后手保持静止。
 """
 from __future__ import annotations
 
@@ -37,8 +38,8 @@ def main() -> None:
 
     config = load_config(args.config_dir)
     config.system.setdefault("hand", {})["backend"] = "mock" if args.mock else "real"
-    # 只读测试：不发送任何动作，连开机张开姿态也跳过
-    config.system.setdefault("hand", {})["open_on_start"] = False
+    # 启动时张开到已知姿态；之后只读，不再发送动作
+    config.system.setdefault("hand", {})["open_on_start"] = True
     # 让输入会话覆盖整个测试时段，避免中途超时退出
     config.thresholds.setdefault("input", {})["session_timeout_ms"] = int(args.seconds * 1000) + 5000
     engine = Engine(config)
