@@ -8,10 +8,12 @@ from .types import DialogState
 
 
 class SafetySupervisor:
-    def __init__(self, hand, dialog, logger, watchdog_ms: int = 6000, interval_s: float = 0.5):
+    def __init__(self, hand, dialog, logger, watchdog_ms: int = 6000, interval_s: float = 0.5,
+                 recovery=None):
         self.hand = hand
         self.dialog = dialog
         self.logger = logger
+        self.recovery = recovery
         self.watchdog_ms = int(watchdog_ms)
         self.interval_s = float(interval_s)
         self._running = False
@@ -42,7 +44,11 @@ class SafetySupervisor:
         if state in (DialogState.ESTOP, DialogState.FAULT, DialogState.HELP):
             return
         if not self.hand.data_healthy():
-            self.dialog.fault("触觉数据异常（断流 / 全 -1 / 卡高），请断电重上电")
+            reason = "触觉数据异常（断流 / 全 -1 / 卡高）"
+            if self.recovery is not None:
+                self.recovery.on_unhealthy(reason)
+            else:
+                self.dialog.fault(reason + "，请断电重上电")
             return
         if state in (DialogState.APPROACH, DialogState.SENDING):
             if self.dialog.state_age_ms() > self.watchdog_ms:

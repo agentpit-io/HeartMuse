@@ -25,5 +25,26 @@ safety:
   require_release_before_output: true
   estop_requires_manual_reset: true
 
+# 触觉断流 / 全 -1 / USB 掉线时的自动恢复阶梯
+recovery:
+  enabled: true
+  auto_recover: true
+  # 重建 CAN 接口（需要 sudo -n 免密）
+  can_reset_cmd: "sudo -n sh -c 'ip link set can0 down 2>/dev/null; ip link set can0 type can bitrate 1000000; ip link set can0 up'"
+  # 软件复位 USB 转 CAN（解绑/重绑 peak_usb 驱动）
+  usb_reset: true
+  usb_vendor: "0c72"
+  # 真正断电重启手：二选一
+  #   1) power_cycle_cmd 一条命令完成「断电→等待→上电」
+  #   2) power_off_cmd + power_on_cmd 两条命令
+  # 示例：usbrelay 控制继电器 / kasa 控制智能插座 / ssh 到树莓派拉 GPIO
+  power_cycle_cmd: ""
+  power_off_cmd: ""
+  power_on_cmd: ""
+  power_off_wait_s: 5
+  boot_wait_s: 10
+  max_attempts: 2
+  cooldown_s: 15
+
 brain:
   poll_interval_ms: 20

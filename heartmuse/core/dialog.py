@@ -283,6 +283,19 @@ class DialogController:
             self._set_badge("急停锁定", "alarm")
             self.logger.log("estop", reason=reason)
 
+    def recover_from_fault(self, reason: str = "auto_recovery") -> bool:
+        """自动恢复成功后的解冻：仅允许从 FAULT 回到 IDLE。"""
+        with self._lock:
+            if self.state is not DialogState.FAULT:
+                return False
+            self.arbiter.reset_estop(confirmed=True)
+            self._pending_unlock = False
+            self._pending_resend = False
+            self._set_state(DialogState.IDLE, reason)
+            self._set_badge("传感器已恢复，待机", "success")
+            self.logger.log("fault_recovered", reason=reason)
+            return True
+
     def reset_after_estop(self, confirmed: bool = False) -> bool:
         with self._lock:
             if not confirmed:

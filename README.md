@@ -166,12 +166,64 @@ python -m unittest discover -s tests -v
 - 本项目的急停是软件停止 + 物理断电兜底；软件停止不能替代物理断电。
 - 界面与核心都不写日志到外网；日志只落在本机 `logs/events.jsonl`。
 
-## 8. 隐私与密钥
+## 8. 自动恢复与断电钩子
+
+### 8.1 会检测什么
+
+- 触觉帧断流（超过 `data_timeout_ms` 没有新帧）
+- 全 `-1`（手不再回传，不是「没有接触」）
+- 五指同时卡在 255（传感器异常）
+- USB 转 CAN 掉线 / CAN 接口消失
+
+### 8.2 恢复阶梯（`heartmuse/core/recovery.py`）
+
+1. 重建 CAN 接口 + 重新打开 SDK；
+2. 软件复位 USB 转 CAN（解绑/重绑 `peak_usb` 驱动）；
+3. 执行配置好的断电重启命令；
+4. 都失败则进入 FAULT，并在界面与日志里提示人工处理。
+
+每一步都会写日志（`recovery_start` / `recovery_cmd` / `recovery_ok` / `recovery_failed`）。
+
+### 8.3 配置（`config/system.yaml`）
+
+```yaml
+recovery:
+  enabled: true
+  auto_recover: true
+  can_reset_cmd: "sudo -n sh -c 'ip link set can0 down 2>/dev/null; ip link set can0 type can bitrate 1000000; ip link set can0 up'"
+  usb_reset: true
+  usb_vendor: "0c72"
+  # 真正断电重启手：二选一
+  power_cycle_cmd: ""       # 一条命令完成 断电→等待→上电
+  power_off_cmd: ""         # 或者分开两条
+  power_on_cmd: ""
+  power_off_wait_s: 5
+  boot_wait_s: 10
+```
+
+断电命令可以是任意 shell 命令，例如：
+
+- USB 继电器：`usbrelay XXXXX_1=0; sleep 5; usbrelay XXXXX_1=1`
+- 智能插座（kasa）：`kasa --host 192.168.1.50 off; sleep 5; kasa --host 192.168.1.50 on`
+- 树莓派 GPIO：`ssh pi@192.168.1.60 'python3 ~/power_cycle.py'`
+
+没有配置断电命令时，前两步只能恢复「适配器掉线」，恢复不了「手固件静默」——那种情况仍需要人工断电。
+
+### 8.4 宿主机 USB 看门狗
+
+Mac 上可运行 `scripts/host_usb_watchdog.sh`，每 10 秒检查虚拟机里的 `can0`，
+USB 转 CAN 从虚拟机掉线时自动重新挂载并重启接口：
+
+```bash
+VM_UUID=<虚拟机 UUID> ./scripts/host_usb_watchdog.sh
+```
+
+## 9. 隐私与密钥
 
 - 本项目**不包含、不需要任何大模型密钥或云服务凭据**；
 - 没有网络请求、没有遥测；
 - `config/baseline.json` 与 `logs/` 是机器本地数据，已在 `.gitignore` 中排除。
 
-## 9. 许可
+## 10. 许可
 
 MIT，见 [LICENSE](LICENSE)。

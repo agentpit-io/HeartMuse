@@ -13,6 +13,7 @@ from .input_detector import InputGestureDetector
 from .logger import EventLogger
 from .motion_arbiter import MotionArbiter
 from .player import MotionPlayer
+from .recovery import RecoveryManager
 from .safety import SafetySupervisor
 from .tactile import TactileProcessor
 from .types import DialogState, InputEvent, TactileFrame
@@ -37,11 +38,13 @@ class Engine:
         self.dialog = DialogController(
             config, self.hand, self.tactile, self.arbiter, self.input_detector, self.logger
         )
+        self.recovery = RecoveryManager(config, self.hand, self.dialog, self.logger, arbiter=self.arbiter)
         self.safety = SafetySupervisor(
             self.hand,
             self.dialog,
             self.logger,
             watchdog_ms=int(config.system.get("safety", {}).get("watchdog_ms", 6000)),
+            recovery=self.recovery,
         )
 
         self._running = False

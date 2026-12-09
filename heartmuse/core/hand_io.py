@@ -236,6 +236,25 @@ class HandIO:
         except Exception:
             pass
 
+    def replace_backend(self, new_backend: HandBackend) -> None:
+        """恢复流程用：换掉底层后端并重启轮询线程。"""
+        was_running = self._running
+        self.stop()
+        with self._lock:
+            old = self.backend
+            self.backend = new_backend
+            self._latest = None
+            self._last_ok_ms = 0.0
+            self._stuck_count = 0
+            self._invalid_count = 0
+            self._error = None
+        try:
+            old.close()
+        except Exception:
+            pass
+        if was_running:
+            self.start()
+
     def _poll_loop(self) -> None:
         period = 1.0 / self.target_hz
         while self._running:
