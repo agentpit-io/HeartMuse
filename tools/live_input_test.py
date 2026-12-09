@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""真机联调：只进入输入模式，不做任何主动动作。
+"""真机联调：只读识别测试，不做任何主动动作。
 
 用法：
     python tools/live_input_test.py --seconds 60          # 真机
@@ -11,7 +11,8 @@
     中指短按 → 应识别 NEED_WATER
     任意手指长按 0.8 秒以上 → 应识别 HELP
 
-注意：本工具不发送运动指令；手保持静止。
+安全说明：本工具只打印识别结果，不把事件交给对话状态机，
+因此不会触发任何重发或运动；手全程保持静止。
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from heartmuse.config import load_config
 from heartmuse.core.engine import Engine
 from heartmuse.core.types import DialogState
 
@@ -33,16 +35,18 @@ def main() -> None:
     parser.add_argument("--config-dir", default=None)
     args = parser.parse_args()
 
-    engine = Engine.build(config_dir=args.config_dir, backend="mock" if args.mock else "real", start=True)
-
-    # 在事件发生时打印出来（同时保持原有对话处理）
-    original = engine.input_detector.on_event
+    config = load_config(args.config_dir)
+    config.system.setdefault("hand", {})["backend"] = "mock" if args.mock else "real"
+    # 让输入会话覆盖整个测试时段，避免中途超时退出
+    config.thresholds.setdefault("input", {})["session_timeout_ms"] = int(args.seconds * 1000) + 5000
+    engine = Engine(config)
+    engine.start()
 
     def on_event(event):
         print(f"[识别] {event.timestamp_ms} {event.event} finger={event.finger_id} "
               f"gesture={event.gesture} duration={event.duration_ms}ms", flush=True)
-        original(event)
 
+    # 只打印，不交给对话状态机：保证本工具不会触发任何动作
     engine.input_detector.on_event = on_event
 
     if not engine.dialog.start_input():
@@ -54,15 +58,21 @@ def main() -> None:
 
     print(f"已进入输入模式，持续 {args.seconds:.0f} 秒。请按：拇指/食指/中指短按、任意手指长按。")
     started = time.monotonic()
+    last_status = 0.0
     try:
         while time.monotonic() - started < args.seconds:
-            time.sleep(5.0)
-            status = engine.status()
-            print(
-                f"  state={status['state']} contacts={status['contacts']} "
-                f"badge={status['badge']['text']} data={'OK' if status['data_healthy'] else 'BAD'}",
-                flush=True,
-            )
+            time.sleep(1.0)
+            # 会话若意外退出（超过内部超时等），自动重新进入
+            if engine.dialog.state is not DialogState.INPUT and not engine.arbiter.estop:
+                engine.dialog.start_input()
+            if time.monotonic() - last_status >= 5.0:
+                last_status = time.monotonic()
+                status = engine.status()
+                print(
+                    f"  state={status['state']} contacts={status['contacts']} "
+                    f"badge={status['badge']['text']} data={'OK' if status['data_healthy'] else 'BAD'}",
+                    flush=True,
+                )
     finally:
         engine.stop_input()
         engine.close()
