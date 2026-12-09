@@ -156,6 +156,14 @@ class HandBridge:
                     if len(frames) >= 2:
                         tactile.capture_baseline(frames)
 
+                # 击掌的接触通常只有 1-2 根手指、掌心轻碰，阈值比常规输入放宽一档
+                for finger_name in ("thumb", "index", "middle", "ring", "little"):
+                    finger_cfg = tactile.per_finger.setdefault(finger_name, {})
+                    finger_cfg["contact_threshold"] = min(
+                        int(finger_cfg.get("contact_threshold", 40)), 30)
+                    finger_cfg["min_cells"] = min(
+                        int(finger_cfg.get("min_cells", 3)), 2)
+
                 send({"type": "state", "phase": "waiting_touch",
                       "action": "high_five"})
                 self.logger.log("bridge_high_five_wait", timeout_s=HIGH_FIVE_WAIT_S)
@@ -173,9 +181,12 @@ class HandBridge:
                     self._move(BECKON)
                     self._sleep(420)
                     self._move(OPEN)
-                    self._sleep(420)
+                    # 动作刚结束时触觉采集会被挤掉几百毫秒，先稳一下再采样
+                    self._sleep(300)
 
-                    sample_deadline = min(deadline, time.monotonic() + 0.7)
+                    peaks = [0, 0, 0, 0, 0]
+                    frames = 0
+                    sample_deadline = min(deadline, time.monotonic() + 1.0)
                     while time.monotonic() < sample_deadline:
                         if self.cancel.is_set():
                             raise Cancelled("cancelled")
@@ -184,7 +195,11 @@ class HandBridge:
                         except Exception:
                             time.sleep(0.05)
                             continue
+                        frames += 1
                         features = tactile.update(frame)
+                        for i, feature in enumerate(features):
+                            if i < len(peaks) and feature.peak > peaks[i]:
+                                peaks[i] = feature.peak
                         contact = [f for f in features if f.contact]
                         if len(contact) >= 2:
                             touched = True
@@ -194,6 +209,8 @@ class HandBridge:
                                 "duration_ms": int((time.monotonic() - started) * 1000),
                             }
                             break
+                    self.logger.log("bridge_high_five_sample",
+                                    peaks=peaks, frames=frames)
                     if touched:
                         break
 
