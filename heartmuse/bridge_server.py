@@ -76,6 +76,11 @@ class HandBridge:
         # 只够轻轻保持姿态，摆不出可辨认的石头/布/剪刀（SDK 默认力矩是 200）。
         self.pose_speed = int(hand_cfg.get("pose_speed", 100))
         self.pose_torque = int(hand_cfg.get("pose_torque", 180))
+        # 击掌是接触类动作：四指往掌心方向伸收，孩子的手可能正放在掌上，
+        # 所以不用猜拳那档 180，取 SDK 默认的三成（60）——看得清，但夹手力
+        # 有限。默认配置的 10 只够轻轻顶住，动作几乎看不见。
+        self.high_five_speed = int(hand_cfg.get("high_five_speed", 60))
+        self.high_five_torque = int(hand_cfg.get("high_five_torque", 60))
         self.cancel = threading.Event()
         self.lock = threading.Lock()
         self.busy = False
@@ -190,8 +195,12 @@ class HandBridge:
                     self.logger.log("bridge_high_five_degraded",
                                     action="high_five", **detail)
 
+                # 击掌全程用「接触档」速度/力矩，保证伸收看得见又不至于夹手。
+                h5 = {"speed": self.high_five_speed,
+                      "torque": self.high_five_torque}
+
                 # 1) 到固定掌位并停稳
-                self._move(OPEN)
+                self._move(OPEN, **h5)
                 self._sleep(600)
 
                 # 2) 触觉基线：优先用标定文件，没有就现场采几帧空载
@@ -228,13 +237,14 @@ class HandBridge:
                 deadline = time.monotonic() + HIGH_FIVE_WAIT_S
                 touched = False
                 info = {}
-                self.logger.log("bridge_high_five_beckon", action="high_five")
+                self.logger.log("bridge_high_five_beckon", action="high_five",
+                                speed=h5["speed"], torque=h5["torque"])
                 while time.monotonic() < deadline:
                     if self.cancel.is_set():
                         raise Cancelled("cancelled")
-                    self._move(BECKON)
+                    self._move(BECKON, **h5)
                     self._sleep(420)
-                    self._move(OPEN)
+                    self._move(OPEN, **h5)
                     # 动作刚结束时触觉采集会被挤掉几百毫秒，先稳一下再采样
                     self._sleep(300)
 
@@ -279,7 +289,7 @@ class HandBridge:
                     send({"type": "touch", "event": "high_five", **info})
                     self.logger.log("bridge_high_five_touch", **info)
                     self._sleep(300)
-                self._move(OPEN)
+                self._move(OPEN, **h5)
                 return {"touched": touched, **info}
             finally:
                 self.busy = False

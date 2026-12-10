@@ -11,6 +11,12 @@ hand:
   # L6 官方最大电流 5.6A；若电源只有 2.5A，务必用低力矩。
   speed: 20
   torque: 10
+  # 猜拳姿势：静态摆姿势、不接触人，用强档才看得出石头/布/剪刀。
+  pose_speed: 100
+  pose_torque: 180
+  # 击掌：四指往掌心伸收，孩子的手可能放在掌上，取 SDK 默认的三成。
+  high_five_speed: 60
+  high_five_torque: 60
   open_on_start: true
   open_on_close: true
 
