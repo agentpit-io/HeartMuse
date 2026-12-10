@@ -46,6 +46,12 @@ FIST = [140, 120, 90, 90, 90, 90]
 
 ALLOWED = {"greet", "wave", "open_palm", "rest", "high_five",
            "ok_sign", "fist_bump"}
+# 猜拳姿势：只保存并保持，不自动回 OPEN；由 9099 的 /api/rps 调用。
+RPS_POSES = {
+    "ROCK": FIST,
+    "PAPER": OPEN,
+    "SCISSORS": [230, 179, 255, 255, 120, 120],
+}
 HIGH_FIVE_WAIT_S = 10.0
 FIST_BUMP_WAIT_S = 10.0
 
@@ -66,6 +72,10 @@ class HandBridge:
         self.hand = open_hand_io(config)
         self.speed = int(hand_cfg.get("speed", 20))
         self.torque = int(hand_cfg.get("torque", 10))
+        # 猜拳姿势单独用更强的速度和力矩：默认配置里的 speed=20、torque=10
+        # 只够轻轻保持姿态，摆不出可辨认的石头/布/剪刀（SDK 默认力矩是 200）。
+        self.pose_speed = int(hand_cfg.get("pose_speed", 100))
+        self.pose_torque = int(hand_cfg.get("pose_torque", 180))
         self.cancel = threading.Event()
         self.lock = threading.Lock()
         self.busy = False
@@ -102,10 +112,13 @@ class HandBridge:
             self.busy = True
             self.cancel.clear()
             try:
-                if not self._wait_healthy(3.5):
+                # 动作下发不依赖触觉回传：L6 已知会「能收、能 ACK、能动、
+                # 不回话」，若把触觉新鲜度当作出手前提，所有奖励手势都会
+                # 被拦在门外。触觉只用于接触判定，不用于放行动作。
+                if not self.hand.data_healthy():
                     detail = self.hand.health_detail()
-                    self.logger.log("bridge_unhealthy", action=name, **detail)
-                    raise RuntimeError(f"hand_data_unhealthy({detail})")
+                    self.logger.log("bridge_action_unhealthy", action=name,
+                                    **detail)
                 if name == "open_palm":
                     self._move(OPEN)
                     self._sleep(600)
@@ -132,6 +145,31 @@ class HandBridge:
                 self.busy = False
         return int((time.monotonic() - started) * 1000)
 
+    def play_pose(self, name: str) -> int:
+        """摆出猜拳姿势并保持，不自动回到张开位。"""
+        pose = RPS_POSES.get(name)
+        if pose is None:
+            raise ValueError("pose_not_allowed")
+        started = time.monotonic()
+        with self.lock:
+            self.busy = True
+            self.cancel.clear()
+            try:
+                # 猜拳只下发动作、不依赖触觉；L6 触觉偶发“只收不回”时
+                # 仍然允许出拳，避免整局卡住。
+                if not self.hand.data_healthy():
+                    detail = self.hand.health_detail()
+                    self.logger.log("bridge_pose_unhealthy", action=f"rps_{name}",
+                                    **detail)
+                self._move(pose, speed=self.pose_speed, torque=self.pose_torque)
+                self.logger.log("bridge_pose_sent", action=f"rps_{name}",
+                                pose=list(pose), speed=self.pose_speed,
+                                torque=self.pose_torque)
+                self._sleep(400)
+            finally:
+                self.busy = False
+        return int((time.monotonic() - started) * 1000)
+
     def play_high_five(self, send) -> dict:
         """张掌等待击掌：四指一起缓慢伸收邀请，拇指不动、不合拢、不靠近。
 
@@ -143,35 +181,42 @@ class HandBridge:
             self.busy = True
             self.cancel.clear()
             try:
-                if not self._wait_healthy(3.5):
+                # 击掌邀请不需要触觉也能做：手照常张掌、四指邀请。
+                # 触觉只负责判定「碰到了没有」；触觉不可用时退化为
+                # 盲邀请，到时由游戏侧按超时回退到屏幕虚拟击掌。
+                tactile_ok = self.hand.data_healthy()
+                if not tactile_ok:
                     detail = self.hand.health_detail()
-                    self.logger.log("bridge_unhealthy", action="high_five", **detail)
-                    raise RuntimeError(f"hand_data_unhealthy({detail})")
+                    self.logger.log("bridge_high_five_degraded",
+                                    action="high_five", **detail)
 
                 # 1) 到固定掌位并停稳
                 self._move(OPEN)
                 self._sleep(600)
 
                 # 2) 触觉基线：优先用标定文件，没有就现场采几帧空载
-                tactile = TactileProcessor(self.config)
-                baseline_path = self.config.base_dir / "baseline.json"
-                if not tactile.load_baseline(baseline_path):
-                    frames = []
-                    for _ in range(6):
-                        try:
-                            frames.append(self.hand.read_tactile_frame(timeout_ms=200))
-                        except Exception:
-                            break
-                    if len(frames) >= 2:
-                        tactile.capture_baseline(frames)
+                tactile: Optional[TactileProcessor] = None
+                if tactile_ok:
+                    tactile = TactileProcessor(self.config)
+                    baseline_path = self.config.base_dir / "baseline.json"
+                    if not tactile.load_baseline(baseline_path):
+                        frames = []
+                        for _ in range(6):
+                            try:
+                                frames.append(
+                                    self.hand.read_tactile_frame(timeout_ms=200))
+                            except Exception:
+                                break
+                        if len(frames) >= 2:
+                            tactile.capture_baseline(frames)
 
-                # 击掌的接触通常只有 1-2 根手指、掌心轻碰，阈值比常规输入放宽一档
-                for finger_name in ("thumb", "index", "middle", "ring", "little"):
-                    finger_cfg = tactile.per_finger.setdefault(finger_name, {})
-                    finger_cfg["contact_threshold"] = min(
-                        int(finger_cfg.get("contact_threshold", 40)), 30)
-                    finger_cfg["min_cells"] = min(
-                        int(finger_cfg.get("min_cells", 3)), 2)
+                    # 击掌的接触通常只有 1-2 根手指、掌心轻碰，阈值比常规输入放宽一档
+                    for finger_name in ("thumb", "index", "middle", "ring", "little"):
+                        finger_cfg = tactile.per_finger.setdefault(finger_name, {})
+                        finger_cfg["contact_threshold"] = min(
+                            int(finger_cfg.get("contact_threshold", 40)), 30)
+                        finger_cfg["min_cells"] = min(
+                            int(finger_cfg.get("min_cells", 3)), 2)
 
                 send({"type": "state", "phase": "waiting_touch",
                       "action": "high_five"})
@@ -196,7 +241,9 @@ class HandBridge:
                     peaks = [0, 0, 0, 0, 0]
                     frames = 0
                     sample_deadline = min(deadline, time.monotonic() + 1.0)
-                    while time.monotonic() < sample_deadline:
+                    # 触觉不可用时不做无意义的采样等待，只保留可见的邀请动作。
+                    while (tactile is not None
+                           and time.monotonic() < sample_deadline):
                         if self.cancel.is_set():
                             raise Cancelled("cancelled")
                         try:
@@ -218,8 +265,13 @@ class HandBridge:
                                 "duration_ms": int((time.monotonic() - started) * 1000),
                             }
                             break
-                    self.logger.log("bridge_high_five_sample",
-                                    peaks=peaks, frames=frames)
+                    if tactile is not None:
+                        self.logger.log("bridge_high_five_sample",
+                                        peaks=peaks, frames=frames)
+                    else:
+                        # 没有触觉可采样时，用同等时长的停顿保持邀请节奏，
+                        # 避免四指连续抽动。
+                        self._sleep(1000)
                     if touched:
                         break
 
@@ -243,34 +295,39 @@ class HandBridge:
             self.busy = True
             self.cancel.clear()
             try:
-                if not self._wait_healthy(3.5):
+                # 与击掌一致：动作可下发；触觉只用于接触判定。
+                tactile_ok = self.hand.data_healthy()
+                if not tactile_ok:
                     detail = self.hand.health_detail()
-                    self.logger.log("bridge_unhealthy", action="fist_bump", **detail)
-                    raise RuntimeError(f"hand_data_unhealthy({detail})")
+                    self.logger.log("bridge_fist_bump_degraded",
+                                    action="fist_bump", **detail)
 
                 # 1) 先缓慢握成软拳，停稳后再邀请孩子碰拳。
                 self._move(FIST)
                 self._sleep(800)
 
                 # 2) 触觉基线与击掌一致：优先用标定文件，否则现场采空载。
-                tactile = TactileProcessor(self.config)
-                baseline_path = self.config.base_dir / "baseline.json"
-                if not tactile.load_baseline(baseline_path):
-                    frames = []
-                    for _ in range(6):
-                        try:
-                            frames.append(self.hand.read_tactile_frame(timeout_ms=200))
-                        except Exception:
-                            break
-                    if len(frames) >= 2:
-                        tactile.capture_baseline(frames)
+                tactile: Optional[TactileProcessor] = None
+                if tactile_ok:
+                    tactile = TactileProcessor(self.config)
+                    baseline_path = self.config.base_dir / "baseline.json"
+                    if not tactile.load_baseline(baseline_path):
+                        frames = []
+                        for _ in range(6):
+                            try:
+                                frames.append(
+                                    self.hand.read_tactile_frame(timeout_ms=200))
+                            except Exception:
+                                break
+                        if len(frames) >= 2:
+                            tactile.capture_baseline(frames)
 
-                for finger_name in ("thumb", "index", "middle", "ring", "little"):
-                    finger_cfg = tactile.per_finger.setdefault(finger_name, {})
-                    finger_cfg["contact_threshold"] = min(
-                        int(finger_cfg.get("contact_threshold", 40)), 30)
-                    finger_cfg["min_cells"] = min(
-                        int(finger_cfg.get("min_cells", 3)), 2)
+                    for finger_name in ("thumb", "index", "middle", "ring", "little"):
+                        finger_cfg = tactile.per_finger.setdefault(finger_name, {})
+                        finger_cfg["contact_threshold"] = min(
+                            int(finger_cfg.get("contact_threshold", 40)), 30)
+                        finger_cfg["min_cells"] = min(
+                            int(finger_cfg.get("min_cells", 3)), 2)
 
                 send({"type": "state", "phase": "waiting_touch",
                       "action": "fist_bump"})
@@ -287,7 +344,8 @@ class HandBridge:
                     peaks = [0, 0, 0, 0, 0]
                     frames = 0
                     sample_deadline = min(deadline, time.monotonic() + 1.0)
-                    while time.monotonic() < sample_deadline:
+                    while (tactile is not None
+                           and time.monotonic() < sample_deadline):
                         if self.cancel.is_set():
                             raise Cancelled("cancelled")
                         try:
@@ -309,11 +367,12 @@ class HandBridge:
                                 "duration_ms": int((time.monotonic() - started) * 1000),
                             }
                             break
-                    self.logger.log("bridge_fist_bump_sample",
-                                    peaks=peaks, frames=frames)
+                    if tactile is not None:
+                        self.logger.log("bridge_fist_bump_sample",
+                                        peaks=peaks, frames=frames)
                     if touched:
                         break
-                    self._sleep(100)
+                    self._sleep(1000 if tactile is None else 100)
 
                 if touched:
                     send({"type": "touch", "event": "fist_bump", **info})
@@ -331,10 +390,15 @@ class HandBridge:
         except Exception:
             pass
 
-    def _move(self, pose) -> None:
+    def _move(self, pose, speed: Optional[int] = None,
+              torque: Optional[int] = None) -> None:
         if self.cancel.is_set():
             raise Cancelled("cancelled")
-        self.hand._execute_pose(pose, self.speed, self.torque)
+        self.hand._execute_pose(
+            pose,
+            self.speed if speed is None else speed,
+            self.torque if torque is None else torque,
+        )
 
     def _sleep(self, ms: int) -> None:
         deadline = time.monotonic() + ms / 1000.0
@@ -393,6 +457,31 @@ def make_handler(bridge: HandBridge):
         finally:
             send(websocket, {"type": "state", "busy": False, "action": name})
 
+    def run_pose(websocket, name: str, request_id: str) -> None:
+        if bridge.busy:
+            send(websocket, {"type": "done", "request_id": request_id,
+                             "ok": False, "error": "busy"})
+            return
+        send(websocket, {"type": "ack", "request_id": request_id,
+                         "accepted": True, "action": f"rps_{name}"})
+        send(websocket, {"type": "state", "busy": True, "action": f"rps_{name}"})
+        try:
+            duration = bridge.play_pose(name)
+            send(websocket, {"type": "done", "request_id": request_id,
+                             "ok": True, "pose": name,
+                             "duration_ms": duration})
+        except Cancelled:
+            send(websocket, {"type": "done", "request_id": request_id,
+                             "ok": False, "error": "cancelled"})
+        except Exception as exc:
+            bridge.logger.log("bridge_action_error", action=f"rps_{name}",
+                              error=str(exc))
+            send(websocket, {"type": "done", "request_id": request_id,
+                             "ok": False,
+                             "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            send(websocket, {"type": "state", "busy": False, "action": f"rps_{name}"})
+
     def handler(websocket):
         for raw in websocket:
             try:
@@ -409,6 +498,16 @@ def make_handler(bridge: HandBridge):
                                      "ok": False, "error": "action_not_allowed"})
                     continue
                 threading.Thread(target=run_action, args=(websocket, name, request_id),
+                                 daemon=True).start()
+            elif cmd == "pose":
+                name = str(data.get("name", "")).upper()
+                request_id = str(data.get("request_id", ""))
+                if name not in RPS_POSES:
+                    send(websocket, {"type": "done", "request_id": request_id,
+                                     "ok": False, "error": "pose_not_allowed"})
+                    continue
+                threading.Thread(target=run_pose,
+                                 args=(websocket, name, request_id),
                                  daemon=True).start()
             elif cmd == "stop":
                 bridge.stop()
