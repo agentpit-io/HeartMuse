@@ -35,6 +35,20 @@ def matrix_is_invalid(matrix) -> bool:
     return True
 
 
+def can_rx_packets(can: str) -> Optional[int]:
+    """读 CAN 接口累计收到的帧数（/sys/class/net/<can>/statistics/rx_packets）。
+
+    这是判断“手到底回没回话”的硬证据：L6 的触觉矩阵是 SDK 缓存，
+    手不回传时照样能读到上一轮的值，只有接口 RX 计数能证明有新帧进来。
+    读不到（非 Linux / 接口名错 / 权限不足）返回 None，不做判断。
+    """
+    try:
+        path = Path(f"/sys/class/net/{can}/statistics/rx_packets")
+        return int(path.read_text(encoding="utf-8").strip())
+    except Exception:
+        return None
+
+
 def _resolve_sdk_path(configured: str = "") -> str:
     """按顺序找 LinkerHand SDK：配置路径 → 环境变量 → 家目录默认位置。"""
     candidates = [
@@ -84,6 +98,7 @@ class RealL6Backend:
 
         self.speed = int(speed)
         self.torque = int(torque)
+        self.can = str(can)
         self.spread = bool(spread)
         self._spread_index = 0
         self._spread_last_index: Optional[int] = None
@@ -110,6 +125,10 @@ class RealL6Backend:
             return self._hand is not None
         except Exception:
             return False
+
+    def rx_packets(self) -> Optional[int]:
+        """CAN 接口累计收到的帧数；手不回话时这个数不会涨。"""
+        return can_rx_packets(self.can)
 
     def read_joint_state(self) -> List[int]:
         return [int(v) for v in self._hand.get_state()]
@@ -201,6 +220,10 @@ class MockBackend:
     def is_connected(self) -> bool:
         return True
 
+    def rx_packets(self) -> Optional[int]:
+        # 模拟后端没有真实 CAN 帧，返回 None 表示“不适用”，不参与健康判定。
+        return None
+
     def read_joint_state(self) -> List[int]:
         with self._lock:
             return list(self._state)
@@ -244,6 +267,7 @@ class HandIO:
         backend: HandBackend,
         target_hz: float = 15.0,
         data_timeout_ms: int = 400,
+        rx_timeout_ms: int = 3000,
         stuck_high_frames: int = 40,
         rest_every_s: float = 0.0,
         rest_s: float = 0.0,
@@ -251,6 +275,9 @@ class HandIO:
         self.backend = backend
         self.target_hz = max(1.0, float(target_hz))
         self.data_timeout_ms = int(data_timeout_ms)
+        # 手必须在这么久内至少回一帧，否则判“不回话”。比 data_timeout_ms
+        # 宽：动作下发会挤占总线，实测恢复要 1-3 秒。
+        self.rx_timeout_ms = max(500, int(rx_timeout_ms))
         self.stuck_high_frames = int(stuck_high_frames)
         self.rest_every_s = max(0.0, float(rest_every_s))
         self.rest_s = max(0.0, float(rest_s))
@@ -259,6 +286,9 @@ class HandIO:
         self._lock = threading.Lock()
         self._latest: Optional[TactileFrame] = None
         self._last_ok_ms = 0.0
+        # CAN 接口 RX 计数：只有手真的回帧，这个数才会变。
+        self._rx_count: Optional[int] = None
+        self._last_rx_change_ms = 0.0
         self._stuck_count = 0
         self._invalid_count = 0
         self._invalid_threshold = 10
@@ -295,6 +325,8 @@ class HandIO:
             self.backend = new_backend
             self._latest = None
             self._last_ok_ms = 0.0
+            self._rx_count = None
+            self._last_rx_change_ms = 0.0
             self._stuck_count = 0
             self._invalid_count = 0
             self._error = None
@@ -318,6 +350,14 @@ class HandIO:
                 raw = self.backend.read_matrix()
                 matrix = matrix_from_backend(raw)
                 now_ms = time.monotonic() * 1000.0
+                rx_ok = self._sample_rx(now_ms)
+                if not rx_ok:
+                    # 触觉矩阵是 SDK 缓存：手断电后旧值仍然可读，所以不能
+                    # 只看矩阵。CAN 接口 RX 计数不动 = 手根本没回话。
+                    with self._lock:
+                        self._invalid_count += 1
+                        self._error = "hand_not_responding(can_rx_stale)"
+                    continue
                 if matrix_is_invalid(matrix):
                     # 手没有回传（全 -1）：不更新有效帧时间戳，按断流处理
                     with self._lock:
@@ -339,6 +379,31 @@ class HandIO:
                     self._error = f"{type(exc).__name__}: {exc}"
             elapsed = time.monotonic() - started
             time.sleep(max(0.0, period - elapsed))
+
+    def _sample_rx(self, now_ms: float) -> bool:
+        """刷新 CAN RX 计数，返回“最近 rx_timeout_ms 内手有没有回帧”。
+
+        后端不提供计数（模拟后端 / 读不到 sysfs）时返回 True，不参与判定。
+        """
+        getter = getattr(self.backend, "rx_packets", None)
+        count = None
+        if callable(getter):
+            try:
+                count = getter()
+            except Exception:
+                count = None
+        with self._lock:
+            if count is None:
+                return True
+            if self._rx_count is None:
+                # 第一次只记基线：之前静默多久无从得知，必须等计数变化。
+                self._rx_count = count
+                return False
+            if count != self._rx_count:
+                self._rx_count = count
+                self._last_rx_change_ms = now_ms
+                return True
+            return (now_ms - self._last_rx_change_ms) <= self.rx_timeout_ms
 
     def _is_stuck(self, matrix) -> bool:
         # 五指同时全部顶满，几乎不可能是正常接触，判为传感器卡高
@@ -366,6 +431,21 @@ class HandIO:
     def read_joint_state(self) -> List[int]:
         return self.backend.read_joint_state()
 
+    def _rx_snapshot(self) -> dict:
+        now = time.monotonic() * 1000.0
+        with self._lock:
+            count = self._rx_count
+            changed_ms = self._last_rx_change_ms
+        tracked = count is not None
+        age = int(now - changed_ms) if tracked else None
+        ok = (not tracked) or (age is not None and age <= self.rx_timeout_ms)
+        return {
+            "rx_packets": count,
+            "rx_age_ms": age,
+            "rx_timeout_ms": self.rx_timeout_ms,
+            "rx_ok": ok,
+        }
+
     def health_detail(self) -> dict:
         """健康判据的分解，排障用：能看出到底是断流、卡高还是回传无效。"""
         with self._lock:
@@ -374,6 +454,7 @@ class HandIO:
             invalid = self._invalid_count
             error = self._error
         age = time.monotonic() * 1000.0 - last_ok
+        rx = self._rx_snapshot()
         return {
             "age_ms": int(age),
             "timeout_ms": self.data_timeout_ms,
@@ -381,10 +462,12 @@ class HandIO:
             "stuck_limit": self.stuck_high_frames,
             "invalid": invalid,
             "invalid_limit": self._invalid_threshold,
+            **rx,
             "error": error,
             "healthy": (age <= self.data_timeout_ms
                         and stuck < self.stuck_high_frames
-                        and invalid < self._invalid_threshold),
+                        and invalid < self._invalid_threshold
+                        and rx["rx_ok"]),
         }
 
     def data_healthy(self) -> bool:
@@ -397,6 +480,7 @@ class HandIO:
             age <= self.data_timeout_ms
             and stuck < self.stuck_high_frames
             and invalid < self._invalid_threshold
+            and self._rx_snapshot()["rx_ok"]
         )
 
     def last_error(self) -> Optional[str]:
@@ -457,6 +541,7 @@ def open_hand_io(config) -> HandIO:
         backend,
         target_hz=float(sampling.get("target_hz", 15)),
         data_timeout_ms=int(sampling.get("data_timeout_ms", 400)),
+        rx_timeout_ms=int(sampling.get("rx_timeout_ms", 3000)),
         stuck_high_frames=int(sampling.get("stuck_high_frames", 40)),
         rest_every_s=float(sampling.get("rest_every_s", 0)),
         rest_s=float(sampling.get("rest_s", 0)),

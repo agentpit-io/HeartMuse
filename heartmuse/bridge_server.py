@@ -109,9 +109,24 @@ class HandBridge:
         return False
 
     # ---------- 动作 ----------
-    def play(self, name: str) -> int:
+    @staticmethod
+    def _clamp_level(value) -> int:
+        try:
+            return max(0, min(255, int(value)))
+        except (TypeError, ValueError):
+            return 0
+
+    def play(self, name: str, speed: Optional[int] = None,
+             torque: Optional[int] = None) -> int:
         if name not in ALLOWED:
             raise ValueError("action_not_allowed")
+        # 非接触动作允许调用方指定档位（检测时要看得见手在动）；
+        # 击掌/碰拳有接触风险，固定走各自的专用档位，不接受覆盖。
+        if name in ("high_five", "fist_bump"):
+            speed = None
+            torque = None
+        spd = self.speed if speed is None else self._clamp_level(speed)
+        trq = self.torque if torque is None else self._clamp_level(torque)
         started = time.monotonic()
         with self.lock:
             self.busy = True
@@ -124,28 +139,31 @@ class HandBridge:
                     detail = self.hand.health_detail()
                     self.logger.log("bridge_action_unhealthy", action=name,
                                     **detail)
+                self.logger.log("bridge_action_start", action=name,
+                                speed=spd, torque=trq)
+                move = lambda pose: self._move(pose, speed=spd, torque=trq)
                 if name == "open_palm":
-                    self._move(OPEN)
+                    move(OPEN)
                     self._sleep(600)
                 elif name == "ok_sign":
-                    self._move(OK_SIGN)
+                    move(OK_SIGN)
                     self._sleep(900)
                 elif name == "greet":
-                    self._move(PRE)
+                    move(PRE)
                     self._sleep(400)
-                    self._move(OPEN)
+                    move(OPEN)
                     self._sleep(700)
                 elif name == "wave":
                     for _ in range(2):
-                        self._move(WAVE_A)
+                        move(WAVE_A)
                         self._sleep(450)
-                        self._move(WAVE_B)
+                        move(WAVE_B)
                         self._sleep(450)
-                    self._move(OPEN)
+                    move(OPEN)
                 elif name == "rest":
-                    self._move(OPEN)
+                    move(OPEN)
                     self._sleep(400)
-                self._move(OPEN)
+                move(OPEN)
             finally:
                 self.busy = False
         return int((time.monotonic() - started) * 1000)
@@ -435,7 +453,8 @@ def make_handler(bridge: HandBridge):
             except Exception:
                 pass
 
-    def run_action(websocket, name: str, request_id: str) -> None:
+    def run_action(websocket, name: str, request_id: str,
+                   speed=None, torque=None) -> None:
         if bridge.busy:
             send(websocket, {"type": "done", "request_id": request_id,
                              "ok": False, "error": "busy"})
@@ -454,7 +473,7 @@ def make_handler(bridge: HandBridge):
                                  "peak": info.get("peak"),
                                  "duration_ms": info.get("duration_ms")})
             else:
-                duration = bridge.play(name)
+                duration = bridge.play(name, speed=speed, torque=torque)
                 send(websocket, {"type": "done", "request_id": request_id,
                                  "ok": True, "duration_ms": duration})
         except Cancelled:
@@ -507,7 +526,9 @@ def make_handler(bridge: HandBridge):
                     send(websocket, {"type": "done", "request_id": request_id,
                                      "ok": False, "error": "action_not_allowed"})
                     continue
-                threading.Thread(target=run_action, args=(websocket, name, request_id),
+                threading.Thread(target=run_action,
+                                 args=(websocket, name, request_id,
+                                       data.get("speed"), data.get("torque")),
                                  daemon=True).start()
             elif cmd == "pose":
                 name = str(data.get("name", "")).upper()
@@ -528,6 +549,19 @@ def make_handler(bridge: HandBridge):
                     "type": "health",
                     "data_healthy": detail["healthy"],
                     "busy": bridge.busy,
+                    "speed": bridge.speed,
+                    "torque": bridge.torque,
+                    "detail": detail,
+                })
+            elif cmd == "state":
+                # 诊断用：完整健康明细 + 当前档位，不驱动任何东西。
+                detail = bridge.hand.health_detail()
+                send(websocket, {
+                    "type": "state",
+                    "busy": bridge.busy,
+                    "data_healthy": detail["healthy"],
+                    "speed": bridge.speed,
+                    "torque": bridge.torque,
                     "detail": detail,
                 })
             else:
